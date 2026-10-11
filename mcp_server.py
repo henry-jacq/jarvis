@@ -23,6 +23,7 @@ from app.services.memory_manager import MemoryManager
 from app.services.conversation_service import ConversationService
 from app.services.scheduler_service import SchedulerService
 from app.services.settings_service import SettingsService
+from app.services.worker_manager import WorkerManager
 
 # Runtimes
 from app.runtime.executor import SimpleAgentExecutor
@@ -41,6 +42,7 @@ from app.schemas.setting import AppSettingCreate
 # Models (for direct queries)
 from app.models.security import AuditEvent
 from app.models.executions import Execution, ExecutionEvent
+from app.models.worker import WorkerProcess
 
 logging.basicConfig(level=logging.ERROR, stream=sys.stderr)
 
@@ -57,7 +59,16 @@ TOOLS_DEFINITIONS = [
         "description": (
             "Get a full Jarvis platform health snapshot: online status, "
             "agent/workflow/project/schedule/job counts, pending HITL approvals, "
-            "and queue depth."
+            "queue depth, and live worker process health (PIDs, heartbeat status)."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+        "name": "jarvis_list_workers",
+        "description": (
+            "List all tracked background worker processes — PID, status "
+            "(STARTING/RUNNING/STOPPED/CRASHED), last heartbeat age, and uptime. "
+            "Use this to verify workers are alive or diagnose stale/crashed ones."
         ),
         "inputSchema": {"type": "object", "properties": {}, "required": []}
     },
@@ -585,6 +596,9 @@ def handle_tool_call(tool_name: str, arguments: dict) -> str:
             jobs              = job_mgr.list_jobs()
             schedules         = sched_svc.list_schedules()
 
+            worker_mgr    = WorkerManager(db)
+            worker_summary = worker_mgr.get_worker_summary()
+
             return json.dumps({
                 "status":               "ONLINE",
                 "agents":               len(agent_svc.list_agents()),
@@ -595,6 +609,12 @@ def handle_tool_call(tool_name: str, arguments: dict) -> str:
                 "pending_jobs":         sum(1 for j in jobs if j.status in ("PENDING", "QUEUED")),
                 "pending_hitl_approvals": len(pending_approvals),
                 "queue_status":         queue_status,
+                "workers": {
+                    "active":         worker_summary["active_count"],
+                    "pids":           worker_summary["pids"],
+                    "worker_ids":     worker_summary["worker_ids"],
+                    "crashed":        worker_summary["crashed_count"],
+                },
             }, indent=2, default=str)
 
         # ── AGENT MANAGEMENT ────────────────────────────────────────────────
@@ -1142,10 +1162,18 @@ def handle_tool_call(tool_name: str, arguments: dict) -> str:
                 project_id  = arguments.get("project_id"),
                 priority    = arguments.get("priority", 0),
             ))
+
+            # Auto-spawn a worker if none are currently alive
+            worker_mgr    = WorkerManager(db)
+            spawned       = worker_mgr.ensure_worker_running()
+            worker_spawned = spawned is not None
+
             return json.dumps({
                 "job_id":           job.id,
                 "status":           job.status,
                 "queue_message_id": job.queue_message_id,
+                "worker_spawned":   worker_spawned,
+                "worker_pid":       spawned.pid if spawned else None,
             }, indent=2)
 
         elif tool_name == "jarvis_list_jobs":
@@ -1257,6 +1285,34 @@ def handle_tool_call(tool_name: str, arguments: dict) -> str:
                 }
                 for e in events
             ], indent=2)
+
+        # ── WORKERS ──────────────────────────────────────────────────────────
+        elif tool_name == "jarvis_list_workers":
+            from datetime import datetime, timezone
+            now      = datetime.now(timezone.utc)
+            workers  = db.query(WorkerProcess).order_by(WorkerProcess.started_at.desc()).all()
+            result   = []
+            for w in workers:
+                hb_age = None
+                if w.last_heartbeat:
+                    diff   = now - w.last_heartbeat
+                    hb_age = round(diff.total_seconds(), 1)
+                uptime = None
+                if w.started_at:
+                    diff   = now - w.started_at
+                    uptime = round(diff.total_seconds(), 1)
+                result.append({
+                    "id":             w.id,
+                    "worker_id":      w.worker_id,
+                    "pid":            w.pid,
+                    "hostname":       w.hostname,
+                    "status":         w.status,
+                    "heartbeat_age_s": hb_age,
+                    "uptime_s":       uptime,
+                    "started_at":     str(w.started_at),
+                    "stopped_at":     str(w.stopped_at) if w.stopped_at else None,
+                })
+            return json.dumps(result, indent=2, default=str)
 
         else:
             return f"Error: Unknown tool '{tool_name}'."

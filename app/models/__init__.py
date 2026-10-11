@@ -19,6 +19,7 @@ from app.models.workflows import (
     ExecutionCheckpoint
 )
 from app.models.security import PermissionPolicy, AuditEvent
+from app.models.worker import WorkerProcess
 
 __all__ = [
     "Base",
@@ -53,4 +54,5 @@ __all__ = [
     "ExecutionCheckpoint",
     "PermissionPolicy",
     "AuditEvent",
+    "WorkerProcess",
 ]
