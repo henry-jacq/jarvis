@@ -1,0 +1,42 @@
+{
+  "providers": {
+    "groq": {
+      "type": "openai",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key_env": "GROQ_API_KEY",
+      "default_model": "llama-3.3-70b-versatile"
+    },
+    "lmstudio": {
+      "type": "openai",
+      "base_url": "http://localhost:1234/v1"
+    },
+    "gpu-box": {
+      "type": "ollama",
+      "base_url": "http://192.168.1.50:11434",
+      "default_model": "qwen2.5-coder:14b",
+      "timeout": 180
+    },
+    "openai": {
+      "default_model": "gpt-4.1",
+      "options": { "max_tokens_param": "max_completion_tokens" }
+    },
+    "claude": {
+      "type": "anthropic",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "default_model": "claude-opus-5-5",
+      "options": { "effort": "high" }
+    },
+    "claude-fast": {
+      "type": "anthropic",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "default_model": "claude-haiku-5-5",
+      "options": { "effort": "low", "max_tokens": 4096 }
+    },
+    "corp-gateway": {
+      "type": "openai",
+      "base_url": "https://llm.internal.example.com/v1",
+      "api_key_env": "CORP_LLM_KEY",
+      "headers": { "X-Team": "jarvis" }
+    }
+  }
+}

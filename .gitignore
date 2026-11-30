@@ -26,3 +26,6 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local LLM provider config (may contain API keys)
+llm_providers.json

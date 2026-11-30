@@ -1,0 +1,239 @@
+"""
+Provider registry: maps provider *type* names to classes, and provider *instance*
+names to configurations, and builds/caches provider instances.
+
+Instance configuration is resolved from (later wins):
+  1. Built-in instances (ollama, openai, anthropic, gemini, mock) and OpenAI-compatible presets
+  2. JSON file at settings.LLM_PROVIDERS_FILE (default: ./llm_providers.json, optional)
+  3. Inline JSON in settings.LLM_PROVIDERS_JSON
+  4. Runtime calls to register_provider()
+"""
+import json
+import logging
+import os
+import threading
+from dataclasses import replace
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Type
+
+from app.runtime.llm.base import LLMProvider, LLMProviderError, LLMRequest, LLMResponse, ProviderConfig
+
+logger = logging.getLogger(__name__)
+
+_TYPES: Dict[str, Type[LLMProvider]] = {}
+_RUNTIME_CONFIGS: Dict[str, ProviderConfig] = {}
+_INSTANCES: Dict[str, LLMProvider] = {}
+_CONFIGS: Optional[Dict[str, ProviderConfig]] = None
+_LOCK = threading.RLock()
+
+# OpenAI-compatible services available out of the box. API key read from <NAME>_API_KEY.
+OPENAI_COMPATIBLE_PRESETS: Dict[str, Dict[str, Any]] = {
+    "groq":       {"base_url": "https://api.groq.com/openai/v1"},
+    "openrouter": {"base_url": "https://openrouter.ai/api/v1"},
+    "deepseek":   {"base_url": "https://api.deepseek.com/v1"},
+    "mistral":    {"base_url": "https://api.mistral.ai/v1"},
+    "together":   {"base_url": "https://api.together.xyz/v1"},
+    "xai":        {"base_url": "https://api.x.ai/v1"},
+    "lmstudio":   {"base_url": "http://localhost:1234/v1", "api_key_env": None},
+}
+
+
+# ── type registration ───────────────────────────────────────────────────────
+
+def register_provider_type(name: str):
+    """Class decorator registering an LLMProvider subclass under a type name."""
+    def decorator(cls: Type[LLMProvider]) -> Type[LLMProvider]:
+        cls.type_name = name
+        _TYPES[name.lower()] = cls
+        return cls
+    return decorator
+
+
+def _ensure_builtin_types() -> None:
+    import app.runtime.llm.providers  # noqa: F401  (registers built-in types on import)
+
+
+def list_provider_types() -> List[str]:
+    _ensure_builtin_types()
+    return sorted(_TYPES)
+
+
+# ── configuration ───────────────────────────────────────────────────────────
+
+@lru_cache(maxsize=1)
+def _dotenv_values() -> Dict[str, str]:
+    from app.core.config import ENV_FILE
+    try:
+        from dotenv import dotenv_values
+        return {k: v for k, v in dotenv_values(ENV_FILE).items() if v is not None}
+    except Exception:
+        return {}
+
+
+def _env(name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    value = os.environ.get(name) or _dotenv_values().get(name)
+    return value or None
+
+
+def _builtin_configs() -> Dict[str, ProviderConfig]:
+    from app.core.config import settings
+    timeout = float(settings.LLM_TIMEOUT_SECONDS)
+
+    configs = {
+        "mock": ProviderConfig(name="mock", type="mock", default_model="mock-model"),
+        "test": ProviderConfig(name="test", type="mock", default_model="mock-model"),
+        "ollama": ProviderConfig(
+            name="ollama", type="ollama", base_url=settings.OLLAMA_BASE_URL,
+            default_model=settings.DEFAULT_OLLAMA_MODEL, timeout=timeout,
+        ),
+        "openai": ProviderConfig(
+            name="openai", type="openai", base_url=settings.OPENAI_BASE_URL,
+            api_key=settings.OPENAI_API_KEY or _env("OPENAI_API_KEY"),
+            default_model=settings.DEFAULT_OPENAI_MODEL, timeout=timeout,
+        ),
+        "anthropic": ProviderConfig(
+            name="anthropic", type="anthropic", base_url=settings.ANTHROPIC_BASE_URL,
+            api_key=settings.ANTHROPIC_API_KEY or _env("ANTHROPIC_API_KEY"),
+            default_model=settings.DEFAULT_ANTHROPIC_MODEL, timeout=timeout,
+        ),
+        "gemini": ProviderConfig(
+            name="gemini", type="gemini", base_url=settings.GEMINI_BASE_URL,
+            api_key=settings.GEMINI_API_KEY or _env("GEMINI_API_KEY"),
+            default_model=settings.DEFAULT_GEMINI_MODEL, timeout=timeout,
+        ),
+    }
+    for name, preset in OPENAI_COMPATIBLE_PRESETS.items():
+        key_env = preset.get("api_key_env", f"{name.upper()}_API_KEY")
+        configs[name] = ProviderConfig(
+            name=name, type="openai", base_url=preset["base_url"],
+            api_key=_env(key_env), timeout=timeout,
+        )
+    return configs
+
+
+def _config_from_dict(name: str, data: Dict[str, Any], base: Optional[ProviderConfig]) -> ProviderConfig:
+    if base is None and "type" not in data:
+        raise LLMProviderError(f"Provider config '{name}' must declare a 'type'.", provider=name)
+    cfg = replace(base) if base else ProviderConfig(name=name, type=data["type"])
+    cfg.name = name
+    if "type" in data:
+        cfg.type = data["type"]
+    for key in ("base_url", "api_key", "default_model"):
+        if key in data:
+            setattr(cfg, key, data[key])
+    if data.get("api_key_env"):
+        cfg.api_key = _env(data["api_key_env"]) or cfg.api_key
+    if "timeout" in data:
+        cfg.timeout = float(data["timeout"])
+    if "headers" in data:
+        cfg.headers = {**cfg.headers, **data["headers"]}
+    if "options" in data:
+        cfg.options = {**cfg.options, **data["options"]}
+    return cfg
+
+
+def _merge_json(configs: Dict[str, ProviderConfig], raw: Dict[str, Any], source: str) -> None:
+    providers = raw.get("providers", raw)
+    for name, data in providers.items():
+        if not isinstance(data, dict):
+            logger.warning(f"Ignoring provider '{name}' in {source}: expected an object.")
+            continue
+        key = name.lower()
+        configs[key] = _config_from_dict(key, data, configs.get(key))
+
+
+def _load_configs() -> Dict[str, ProviderConfig]:
+    from app.core.config import settings, BASE_DIR
+
+    configs = _builtin_configs()
+
+    path = settings.LLM_PROVIDERS_FILE
+    if path and not os.path.isabs(path):
+        path = os.path.join(BASE_DIR, path)
+    if path and os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            _merge_json(configs, json.load(f), path)
+
+    if settings.LLM_PROVIDERS_JSON:
+        _merge_json(configs, json.loads(settings.LLM_PROVIDERS_JSON), "LLM_PROVIDERS_JSON")
+
+    configs.update(_RUNTIME_CONFIGS)
+    return configs
+
+
+def get_provider_configs() -> Dict[str, ProviderConfig]:
+    global _CONFIGS
+    with _LOCK:
+        if _CONFIGS is None:
+            _CONFIGS = _load_configs()
+        return _CONFIGS
+
+
+def list_providers() -> List[Dict[str, Any]]:
+    """Configured provider instances with secrets redacted."""
+    return [cfg.redacted() for _, cfg in sorted(get_provider_configs().items())]
+
+
+def register_provider(config: ProviderConfig) -> None:
+    """Register (or replace) a provider instance at runtime."""
+    with _LOCK:
+        key = config.name.lower()
+        _RUNTIME_CONFIGS[key] = config
+        if _CONFIGS is not None:
+            _CONFIGS[key] = config
+        _INSTANCES.pop(key, None)
+
+
+def reload_providers() -> None:
+    """Drop cached configs and instances; next use re-reads env/JSON configuration."""
+    global _CONFIGS
+    with _LOCK:
+        _CONFIGS = None
+        _INSTANCES.clear()
+        _dotenv_values.cache_clear()
+
+
+# ── instances & generation ──────────────────────────────────────────────────
+
+def get_provider(name: str) -> LLMProvider:
+    _ensure_builtin_types()
+    key = (name or "").lower()
+    with _LOCK:
+        if key in _INSTANCES:
+            return _INSTANCES[key]
+        cfg = get_provider_configs().get(key)
+        if cfg is None:
+            raise LLMProviderError(
+                f"Unknown LLM provider '{name}'. Configured: {sorted(get_provider_configs())}", provider=name
+            )
+        cls = _TYPES.get(cfg.type.lower())
+        if cls is None:
+            raise LLMProviderError(
+                f"Provider '{name}' has unknown type '{cfg.type}'. Known types: {sorted(_TYPES)}", provider=name
+            )
+        instance = cls(replace(cfg, headers=dict(cfg.headers), options=dict(cfg.options)))
+        _INSTANCES[key] = instance
+        return instance
+
+
+def generate(provider_name: str, request: LLMRequest, fallback: Optional[str] = None) -> LLMResponse:
+    """
+    Run `request` on the named provider. On LLMProviderError, retry once on the
+    fallback provider (settings.LLM_FALLBACK_PROVIDER unless `fallback` is given;
+    empty string disables fallback) and mark the response with `fallback_reason`.
+    """
+    from app.core.config import settings
+    fallback_name = settings.LLM_FALLBACK_PROVIDER if fallback is None else fallback
+
+    try:
+        return get_provider(provider_name).generate(request)
+    except LLMProviderError as e:
+        if not fallback_name or fallback_name.lower() == (provider_name or "").lower():
+            raise
+        logger.warning(f"LLM provider '{provider_name}' failed ({e}); falling back to '{fallback_name}'.")
+        # The requested model belongs to the failed provider; let the fallback use its own default.
+        response = get_provider(fallback_name).generate(replace(request, model=None))
+        response.fallback_reason = str(e)
+        return response

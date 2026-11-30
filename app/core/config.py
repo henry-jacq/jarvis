@@ -13,11 +13,24 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "mysql+pymysql://root:root@localhost:3306/jarvis"
     
-    # Models
+    # Models / LLM providers (see app/runtime/llm and llm_providers.example.json)
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     DEFAULT_OLLAMA_MODEL: str = "llama3.2"
     OPENAI_API_KEY: Optional[str] = None
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    DEFAULT_OPENAI_MODEL: Optional[str] = None
     ANTHROPIC_API_KEY: Optional[str] = None
+    ANTHROPIC_BASE_URL: Optional[str] = None
+    DEFAULT_ANTHROPIC_MODEL: str = "claude-opus-5-5"
+    GEMINI_API_KEY: Optional[str] = None
+    GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
+    DEFAULT_GEMINI_MODEL: Optional[str] = None
+    LLM_TIMEOUT_SECONDS: float = 60.0
+    # Provider used when the requested one fails ("" = fail the execution instead)
+    LLM_FALLBACK_PROVIDER: str = "mock"
+    # Custom provider definitions: JSON file path and/or inline JSON
+    LLM_PROVIDERS_FILE: Optional[str] = "llm_providers.json"
+    LLM_PROVIDERS_JSON: Optional[str] = None
     
     # Server
     HOST: str = "0.0.0.0"

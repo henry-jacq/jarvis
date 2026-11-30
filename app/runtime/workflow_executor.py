@@ -173,6 +173,13 @@ class StaticWorkflowExecutor:
                         res = provider.generate(prompt=exec_ctx.composed_prompt, system_prompt=system_prompt)
                         
                         node_result_text = res.get("text", "")
+                        self._record_event(execution.id, "llm_call_completed", {
+                            "node_key": current_node_key,
+                            "provider": res.get("provider"),
+                            "model": res.get("model"),
+                            "tokens": res.get("total_tokens", 0),
+                            **({"fallback_reason": res["fallback_reason"]} if res.get("fallback_reason") else {}),
+                        })
                         total_input_tokens += res.get("input_tokens", 0)
                         total_output_tokens += res.get("output_tokens", 0)
 

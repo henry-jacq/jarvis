@@ -42,7 +42,7 @@ Claude Desktop (MCP)          Client / REST API
                    │
             LangGraph Harness
                    │
-       Unified LLM Provider (Ollama / Cloud)
+   Pluggable LLM Providers (Ollama / OpenAI-compatible / Anthropic / Gemini)
                    │
        Execution Results, Checkpoints & HITL Approvals
 ```
@@ -87,6 +87,38 @@ API docs available at [http://localhost:8000/docs](http://localhost:8000/docs).
 > ```bash
 > python -m app.runtime.worker --worker-id my-worker
 > ```
+
+---
+
+## 🧠 LLM Providers
+
+Every agent version names a provider in `model_provider` and a model in `model_name`. Calls go through the pluggable layer in `app/runtime/llm/`:
+
+| Type | Protocol | Built-in instances |
+|---|---|---|
+| `ollama` | Ollama `/api/chat` | `ollama` |
+| `openai` | OpenAI Chat Completions (any compatible server) | `openai`, `groq`, `openrouter`, `deepseek`, `mistral`, `together`, `xai`, `lmstudio` |
+| `anthropic` | Official `anthropic` SDK | `anthropic` |
+| `gemini` | Gemini `generateContent` | `gemini` |
+| `mock` | Offline, deterministic | `mock`, `test` |
+
+**Configure**: set keys in `.env` (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, …). To add endpoints or change defaults, copy `llm_providers.example.json` to `llm_providers.json`, or put the same JSON in `LLM_PROVIDERS_JSON`. Each entry takes `type`, `base_url`, `api_key_env`, `default_model`, `timeout`, `headers` and `options`. An entry that reuses a built-in name only overrides the fields it sets.
+
+**Fallback**: when a provider call fails, Jarvis retries once on `LLM_FALLBACK_PROVIDER` (default `mock`). The result carries `fallback_reason`, which is also recorded in the `llm_call_completed` execution event. Set `LLM_FALLBACK_PROVIDER=` (empty) to make executions fail instead.
+
+**Inspect**: `GET /api/v1/llm/providers` lists configured providers (keys redacted). `POST /api/v1/llm/providers/reload` re-reads the config.
+
+**Add a new protocol**:
+```python
+from app.runtime.llm import LLMProvider, LLMResponse, register_provider_type
+
+@register_provider_type("my-api")
+class MyProvider(LLMProvider):
+    def generate(self, request):
+        ...  # call your API using self.config.base_url / api_key / options
+        return LLMResponse(text=..., provider=self.config.name, model=..., input_tokens=..., output_tokens=...)
+```
+Then reference it from `llm_providers.json` with `"type": "my-api"`. The module defining it must be imported at startup (for example, add it to `app/runtime/llm/providers/__init__.py`).
 
 ---
 
@@ -156,7 +188,7 @@ pytest -v
 
 Covers: background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations.
 
-**22 tests, ~1.5s.**
+**32 tests, ~1.6s.**
 
 ---
 

@@ -180,9 +180,15 @@ class SimpleAgentExecutor:
             system_prompt=agent_ver.system_prompt
         )
 
-        self._record_event(state["execution_id"], "llm_call_completed", {
-            "tokens": res.get("total_tokens", 0)
-        })
+        completed_payload = {
+            "provider": res.get("provider"),
+            "model": res.get("model"),
+            "tokens": res.get("total_tokens", 0),
+            "stop_reason": res.get("stop_reason"),
+        }
+        if res.get("fallback_reason"):
+            completed_payload["fallback_reason"] = res["fallback_reason"]
+        self._record_event(state["execution_id"], "llm_call_completed", completed_payload)
 
         return {
             "llm_output": res,
