@@ -1,6 +1,6 @@
-# Holodesk Blue: the default theme. Every colour, radius, glow and timing in the
+# Jarvis Blue: the default theme. Every colour, radius, glow and timing in the
 # HUD comes from this file. Edit it while the app runs and the HUD restyles itself.
-name = "Holodesk Blue"
+name = "Jarvis Blue"
 
 [color]
 background   = "#05080F"   # base under the panels (opaque fallback window colour)

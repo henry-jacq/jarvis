@@ -38,7 +38,7 @@ class FakeAudio:
 def setup(qapp: object, tmp_path: Path, themes_dir: Path) -> tuple[EventBus, HudBridge, SettingsStore]:
     bus = EventBus()
     store = SettingsStore(tmp_path / "settings.json")
-    hud = HudBridge(bus, ThemeController("holodesk-blue", themes_dir), UiSettings(), store,
+    hud = HudBridge(bus, ThemeController("jarvis-blue", themes_dir), UiSettings(), store,
                     audio=FakeAudio(available=True))
     return bus, hud, store
 
@@ -125,7 +125,7 @@ async def test_commands_toggle_settings_and_persist(setup) -> None:  # noqa: ANN
 
     assert hud.property("alwaysOnTop") and hud.property("showFps") and hud.property("opaque")
     saved = store.load()
-    assert (saved.always_on_top, saved.show_fps, saved.opaque, saved.theme) == (True, True, True, "holodesk-ember")
+    assert (saved.always_on_top, saved.show_fps, saved.opaque, saved.theme) == (True, True, True, "jarvis-ember")
     assert any("Pinned" in n.text for n in notices)
     assert any("Ember" in n.text for n in notices)
 
@@ -133,7 +133,7 @@ async def test_commands_toggle_settings_and_persist(setup) -> None:  # noqa: ANN
 async def test_mic_toggle_reports_what_it_got(qapp: object, tmp_path: Path, themes_dir: Path) -> None:
     bus = EventBus()
     audio = FakeAudio(available=False)
-    hud = HudBridge(bus, ThemeController("holodesk-blue", themes_dir), UiSettings(),
+    hud = HudBridge(bus, ThemeController("jarvis-blue", themes_dir), UiSettings(),
                     SettingsStore(tmp_path / "s.json"), audio=audio)
     await bus.publish(CommandEvent(command=Command.TOGGLE_MIC, source=InputSource.KEYBOARD))
     assert audio.requests == ["mic"]

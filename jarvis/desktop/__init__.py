@@ -1,3 +1,5 @@
-"""Holodesk: a Jarvis-style desktop assistant."""
+"""The Jarvis desktop app: the holographic HUD (Holodesk)."""
 
-__version__ = "0.1.0"
+from jarvis import __version__
+
+__all__ = ["__version__"]

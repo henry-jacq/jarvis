@@ -51,3 +51,14 @@ The owner approved the unified architecture in `docs/ARCHITECTURE.md`: one Jarvi
   - both MCP launch paths (`mcp_server.py` and `jarvis mcp`) answer `initialize` and list 38 tools over stdio;
   - `jarvis serve` starts on a scratch SQLite database and serves `/` and `/api/v1/llm/providers`;
   - `jarvis desktop --benchmark 3` runs at about 141 fps on the Intel UHD graphics.
+
+## Naming: Jarvis first, Holodesk as subtext
+
+The desktop app now carries the Jarvis name everywhere; Holodesk survives only as subtext.
+
+- **HUD header:** **JARVIS**, with a small "HOLODESK · Standing by" (or "Listening…") line beneath it. The window title is "Jarvis".
+- **Command and version:** `jarvis desktop`; `--version` prints `jarvis <version>`. The desktop shares the package version.
+- **Themes:** `jarvis-blue` (default) and `jarvis-ember`. Settings that still say `holodesk-blue` or `holodesk-ember` load as the Jarvis themes.
+- **Settings file:** desktop settings live in `%LOCALAPPDATA%\Jarvis\desktop.json`, ready for the shared app-data folder in step 2. On first start, settings from `%LOCALAPPDATA%\Holodesk\settings.json` are copied over once (never moved, never overwriting newer ones). `JARVIS_CONFIG_DIR` replaces `HOLODESK_CONFIG_DIR`.
+- **Internal names:** the QML module is `Jarvis` and the app class is `DesktopApp`. The demo notice reads "Jarvis online. Demo data only."
+- **Tests:** four new tests cover the header and window titles, legacy theme ids, legacy settings adoption and the version string. 198 tests pass.

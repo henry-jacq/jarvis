@@ -24,6 +24,13 @@ async def test_main_qml_loads_without_warnings(make_stack) -> None:  # noqa: ANN
     assert stack.warnings == []
 
 
+async def test_the_hud_is_branded_jarvis(make_stack) -> None:  # noqa: ANN001
+    stack = make_stack()
+    assert stack.window.title() == "Jarvis"
+    assert stack.window.findChild(QQuickItem, "title").property("text") == "JARVIS"
+    assert stack.window.findChild(QQuickItem, "subtitle").property("text") == "HOLODESK"
+
+
 async def test_every_panel_and_transition_runs_clean(make_stack, pump) -> None:  # noqa: ANN001
     stack = make_stack()
     await stack.mock.seed()
@@ -52,7 +59,7 @@ async def test_every_panel_and_transition_runs_clean(make_stack, pump) -> None: 
 
     assert stack.hud.property("panel") == "settings"
     assert stack.hud.property("showFps") is True
-    assert stack.theme.theme_id == "holodesk-ember"
+    assert stack.theme.theme_id == "jarvis-ember"
     assert stack.warnings == []
 
 
@@ -93,7 +100,7 @@ async def test_theme_swap_restyles_bound_items(make_stack, themes_dir, pump) -> 
     glass = stack.window.findChild(QQuickItem, "glass")
     assert glass is not None
     blue_border = glass.property("borderColor").name()
-    assert stack.theme.use("holodesk-ember")
+    assert stack.theme.use("jarvis-ember")
     await pump(0.02)
     assert glass.property("borderColor").name() != blue_border
     assert glass.property("borderColor").name().lower() == "#ff9f43"

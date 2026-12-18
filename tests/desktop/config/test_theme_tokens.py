@@ -14,7 +14,7 @@ from jarvis.desktop.config.theme import (
 
 
 def test_default_theme_is_blue_and_ships() -> None:
-    assert DEFAULT_THEME == "holodesk-blue"
+    assert DEFAULT_THEME == "jarvis-blue"
     assert DEFAULT_THEME in available_themes()
 
 
@@ -34,7 +34,7 @@ def test_shipped_themes_define_the_same_tokens() -> None:
 
 
 def test_blue_theme_has_a_blue_accent() -> None:
-    accent = load_theme(theme_path("holodesk-blue")).color.accent
+    accent = load_theme(theme_path("jarvis-blue")).color.accent
     r, g, b = (int(accent[i:i + 2], 16) for i in (1, 3, 5))
     assert b > r and b > g
 
@@ -46,7 +46,7 @@ def _write(tmp_path: Path, text: str) -> Path:
 
 
 def _blue_text() -> str:
-    return theme_path("holodesk-blue").read_text(encoding="utf-8")
+    return theme_path("jarvis-blue").read_text(encoding="utf-8")
 
 
 def test_bad_colour_is_reported_with_its_location(tmp_path: Path) -> None:

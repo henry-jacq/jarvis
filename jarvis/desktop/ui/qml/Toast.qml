@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 
 // One-line notice that fades in and out (the persona's reply line).
 Rectangle {

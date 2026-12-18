@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 import "Tones.js" as Tones
 
 // Small rounded label; clickable when something listens to clicked().

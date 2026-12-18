@@ -1,6 +1,6 @@
-# Holodesk Ember: an amber alternative, mainly to prove that swapping the theme
-# file restyles the whole HUD. Same tokens as holodesk-blue.toml.
-name = "Holodesk Ember"
+# Jarvis Ember: an amber alternative, mainly to prove that swapping the theme
+# file restyles the whole HUD. Same tokens as jarvis-blue.toml.
+name = "Jarvis Ember"
 
 [color]
 background   = "#0D0805"

@@ -146,7 +146,7 @@ The permission engine's REVIEW decision becomes the single confirmation mechanis
 ### Storage, configuration and secrets
 
 - **Database:** SQLite at `%LOCALAPPDATA%\Jarvis\jarvis.db` by default, with WAL, foreign keys and a busy timeout. Set `DATABASE_URL` for MySQL. Alembic owns the schema: the service upgrades on start, and existing MySQL databases are stamped at the baseline so no data moves.
-- **App data:** `%LOCALAPPDATA%\Jarvis\` holds the database, `jarvis.toml`, the desktop settings and logs. The current `%LOCALAPPDATA%\Holodesk\settings.json` is moved there once.
+- **App data:** `%LOCALAPPDATA%\Jarvis\` holds the database, `jarvis.toml`, the desktop settings and logs. The desktop settings already live there as `desktop.json`; the older `%LOCALAPPDATA%\Holodesk\settings.json` is copied over once.
 - **Secrets:** API keys come from the OS keyring (`jarvis secrets set GEMINI_API_KEY`), with environment variables as the fallback for servers and CI. `.env` keeps non-secret settings only. If it still holds a `*_API_KEY`, Jarvis warns, and `jarvis secrets import` moves the key into the keyring. This brings the runtime under the hard rule "no secrets in plaintext files".
 
 ### The service process

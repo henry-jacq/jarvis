@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 
 // Base for the panels: a heading, a body, and a highlight that Up/Down (or
 // pointing, later) moves and Enter (or pinch) activates.

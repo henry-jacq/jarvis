@@ -37,7 +37,7 @@ Read these before changing anything in `jarvis/desktop/` or the assistant featur
 - Desktop code (UI, gesture/voice/keyboard input, themes) lives in `jarvis/desktop/`; connectors, jobs, LLM and memory belong in `jarvis/engine/`; shared events and the bus in `jarvis/kernel/`. Each layer testable alone.
 - How the desktop app and the engine join is set by `docs/ARCHITECTURE.md`.
 - Everything talks through the typed event bus. Gesture, voice and keyboard emit the same `InputEvent`s; gesture is never a dependency.
-- Theme is token-driven (`jarvis/desktop/config/themes/holodesk-blue.toml`): blue accent, dark glassy panels, glow, scan lines, particles, 60 fps. No hard-coded colours in QML.
+- Theme is token-driven (`jarvis/desktop/config/themes/jarvis-blue.toml`): blue accent, dark glassy panels, glow, scan lines, particles, 60 fps. No hard-coded colours in QML.
 - Persona lives in `jarvis/config/persona/jarvis.toml`, never hard-coded: crisp, dry, concise, confirms before acting, reports outcomes in one line.
 - Never run Python on Qt's render thread (no `DirectConnection` to render-thread signals such as `frameSwapped`, no Python Qt message handler): it deadlocks when the GUI thread holds the GIL while waiting on the renderer.
 

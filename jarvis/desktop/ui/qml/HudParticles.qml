@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Particles
-import Holodesk
+import Jarvis
 
 // Slow drifting motes behind the panel content.
 ParticleSystem {

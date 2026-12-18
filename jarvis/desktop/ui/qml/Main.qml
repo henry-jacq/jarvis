@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Window
-import Holodesk
+import Jarvis
 
 // The HUD window. Collapsed it is just the orb; open it grows into the glass
 // panel around the orb. Python (ui/window.py) resizes the window and reads
@@ -9,7 +9,7 @@ Window {
     id: win
 
     visible: false
-    title: qsTr("Holodesk")
+    title: qsTr("Jarvis")
     color: Hud.opaque && win.open ? Theme.color.background : "transparent"
     flags: Qt.Window | Qt.FramelessWindowHint | (Hud.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
 

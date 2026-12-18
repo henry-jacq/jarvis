@@ -27,12 +27,12 @@ def test_pass_through_commands_get_their_own_arguments(monkeypatch: pytest.Monke
     monkeypatch.setattr("jarvis.engine.jobs.worker.main", lambda argv: seen.setdefault("worker", argv))
     monkeypatch.setattr("jarvis.cli.admin.main", lambda argv: seen.setdefault("admin", argv))
 
-    main(["desktop", "--theme", "holodesk-ember", "--help"])
+    main(["desktop", "--theme", "jarvis-ember", "--help"])
     main(["worker", "--worker-id", "w1"])
     main(["admin", "status"])
 
     assert seen == {
-        "desktop": ["--theme", "holodesk-ember", "--help"],
+        "desktop": ["--theme", "jarvis-ember", "--help"],
         "worker": ["--worker-id", "w1"],
         "admin": ["status"],
     }

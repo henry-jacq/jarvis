@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 
 // A translucent card inside the glass panel; glows when highlighted.
 Rectangle {

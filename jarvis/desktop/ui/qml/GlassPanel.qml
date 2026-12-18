@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Window
-import Holodesk
+import Jarvis
 
 // Panel background drawn by one shader: glass fill, scan lines, border, outer glow.
 ShaderEffect {

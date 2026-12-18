@@ -98,7 +98,7 @@ class MockSource:
                 next_run=next_weekday_at(self._now(), 9),
             )
         )
-        await self._bus.publish(Notice(text="Holodesk online. Demo data only.", level=NoticeLevel.INFO))
+        await self._bus.publish(Notice(text="Jarvis online. Demo data only.", level=NoticeLevel.INFO))
 
     async def stop(self) -> None:
         for task in list(self._tasks):

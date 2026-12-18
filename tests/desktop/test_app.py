@@ -4,28 +4,28 @@ from pathlib import Path
 
 import pytest
 
-from jarvis.desktop.app import Holodesk, _config_dir, parse_args
+from jarvis.desktop.app import DesktopApp, _config_dir, parse_args
 
 
 def test_cli_flags() -> None:
-    args = parse_args(["--theme", "holodesk-ember", "--on-top", "--benchmark", "5"])
-    assert (args.theme, args.on_top, args.benchmark, args.mic) == ("holodesk-ember", True, 5.0, False)
+    args = parse_args(["--theme", "jarvis-ember", "--on-top", "--benchmark", "5"])
+    assert (args.theme, args.on_top, args.benchmark, args.mic) == ("jarvis-ember", True, 5.0, False)
     with pytest.raises(SystemExit):
         parse_args(["--theme", "not-a-theme"])
 
 
 def test_config_dir_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOLODESK_CONFIG_DIR", str(tmp_path / "env"))
+    monkeypatch.setenv("JARVIS_CONFIG_DIR", str(tmp_path / "env"))
     assert _config_dir(parse_args([])) == tmp_path / "env"
     assert _config_dir(parse_args(["--config-dir", str(tmp_path / "cli")])) == tmp_path / "cli"
 
 
 async def test_build_wires_the_layers(qapp, tmp_path: Path) -> None:  # noqa: ANN001
-    app = Holodesk(qapp, parse_args(["--config-dir", str(tmp_path), "--theme", "holodesk-ember", "--opaque"]))
+    app = DesktopApp(qapp, parse_args(["--config-dir", str(tmp_path), "--theme", "jarvis-ember", "--opaque"]))
     app._build()
     try:
         assert app.window.property("orbCenterX") > 0
-        assert app.theme.theme_id == "holodesk-ember"
+        assert app.theme.theme_id == "jarvis-ember"
         assert app.hud.property("opaque") is True
         assert app.audio.source == "fake"  # the microphone stays closed unless asked for
         app.hud.quitRequested.emit()
@@ -33,3 +33,28 @@ async def test_build_wires_the_layers(qapp, tmp_path: Path) -> None:  # noqa: AN
     finally:
         app._fps_timer.stop()
         app.engine.deleteLater()
+
+
+def test_version_says_jarvis(capsys: pytest.CaptureFixture[str]) -> None:
+    from jarvis import __version__
+
+    with pytest.raises(SystemExit):
+        parse_args(["--version"])
+    assert capsys.readouterr().out.strip() == f"jarvis {__version__}"
+
+
+def test_settings_from_before_the_rename_are_adopted_once(tmp_path: Path) -> None:
+    from jarvis.desktop.app import _adopt_legacy_settings
+
+    legacy = tmp_path / "Holodesk" / "settings.json"
+    legacy.parent.mkdir()
+    legacy.write_text('{"always_on_top": true}', encoding="utf-8")
+    new = tmp_path / "Jarvis" / "desktop.json"
+
+    _adopt_legacy_settings(new)
+    assert new.read_text(encoding="utf-8") == '{"always_on_top": true}'
+
+    new.write_text('{"always_on_top": false}', encoding="utf-8")
+    _adopt_legacy_settings(new)  # never overwrites newer settings
+    assert new.read_text(encoding="utf-8") == '{"always_on_top": false}'
+    assert legacy.exists()  # copied, not moved

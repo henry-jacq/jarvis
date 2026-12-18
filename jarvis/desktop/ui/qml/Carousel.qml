@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 import "panels"
 
 // The four panels side by side; switching slides the strip.

@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 
 // The holographic orb: tap to open (or to listen when open), drag to move.
 Item {

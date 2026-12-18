@@ -13,7 +13,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 THEMES_DIR = Path(__file__).parent / "themes"
-DEFAULT_THEME = "holodesk-blue"
+DEFAULT_THEME = "jarvis-blue"
 
 Color = Annotated[str, StringConstraints(pattern=r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")]
 Unit = Annotated[float, Field(ge=0.0, le=1.0)]

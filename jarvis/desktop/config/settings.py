@@ -1,4 +1,4 @@
-"""User settings for the HUD, kept as JSON in the user's config folder.
+"""User settings for the desktop HUD, kept as JSON in the Jarvis app-data folder.
 
 Holds preferences only. Secrets never go here: API keys live in the OS
 keyring (Phase 6).
@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from jarvis.desktop.config.theme import DEFAULT_THEME
 
@@ -31,6 +31,12 @@ class UiSettings(BaseModel):
     #: Last screen position of the collapsed orb (top-left, logical pixels).
     orb_x: int | None = None
     orb_y: int | None = None
+
+    @field_validator("theme")
+    @classmethod
+    def _rename_legacy_theme(cls, value: str) -> str:
+        # Themes were called holodesk-* before the desktop app took the Jarvis name.
+        return "jarvis-" + value.removeprefix("holodesk-") if value.startswith("holodesk-") else value
 
 
 class SettingsStore:

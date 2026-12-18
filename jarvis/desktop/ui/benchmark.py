@@ -1,7 +1,7 @@
 """Scripted run through every HUD transition while measuring frame times.
 
 Used for the Phase 1 exit criterion (60 fps on integrated graphics):
-``uv run holodesk --benchmark 20``.
+``uv run jarvis desktop --benchmark 20``.
 """
 
 from __future__ import annotations

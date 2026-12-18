@@ -1,7 +1,7 @@
 """The `jarvis` command: one entry point for every part of Jarvis.
 
     jarvis serve       run the engine service (REST API, embedded worker and scheduler)
-    jarvis desktop     open the Jarvis desktop HUD (Holodesk)
+    jarvis desktop     open the Jarvis desktop app (Holodesk HUD)
     jarvis mcp         run the MCP server for Claude Desktop (stdio)
     jarvis worker      run an extra background worker process
     jarvis db init     create the database and tables

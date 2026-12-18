@@ -17,7 +17,7 @@ S = InputSource.MOCK
 @pytest.fixture
 def small_theme(themes_dir: Path) -> Path:
     """The offscreen screen is 800x600, so use a panel that fits on it."""
-    path = themes_dir / "holodesk-blue.toml"
+    path = themes_dir / "jarvis-blue.toml"
     text = path.read_text(encoding="utf-8")
     text = text.replace("orb          = 132", "orb          = 100")
     text = text.replace("panel_width  = 980", "panel_width  = 560")

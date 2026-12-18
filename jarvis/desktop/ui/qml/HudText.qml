@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 
 // Text with the theme's font and colour applied.
 Text {

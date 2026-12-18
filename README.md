@@ -249,11 +249,11 @@ The orb is the collapsed HUD. Click it (or press Space) to open the panel; drag 
 | J, N, C | Mock job, mock notice, cycle the mock connector |
 | Ctrl + Q | Quit |
 
-Settings (theme, pin, fps meter, waveform source, panel style, orb position) are saved to `%LOCALAPPDATA%\Holodesk\settings.json`.
+Settings (theme, pin, fps meter, waveform source, panel style, orb position) are saved to `%LOCALAPPDATA%\Jarvis\desktop.json` (settings from the older `%LOCALAPPDATA%\Holodesk\settings.json` are copied over once).
 
 ### Themes
 
-Every colour, radius, glow, timing and size comes from `jarvis/desktop/config/themes/<id>.toml`. Two ship: `holodesk-blue` (default) and `holodesk-ember`. Edit the active file while the app runs and the HUD restyles within a moment; a broken edit keeps the last good theme and says why in a toast and on the Settings panel. QML contains no colour literals (a test enforces it).
+Every colour, radius, glow, timing and size comes from `jarvis/desktop/config/themes/<id>.toml`. Two ship: `jarvis-blue` (default) and `jarvis-ember`. Edit the active file while the app runs and the HUD restyles within a moment; a broken edit keeps the last good theme and says why in a toast and on the Settings panel. QML contains no colour literals (a test enforces it).
 
 ### Layout
 

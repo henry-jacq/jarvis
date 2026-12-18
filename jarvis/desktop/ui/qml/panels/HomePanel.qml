@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Effects
-import Holodesk
+import Jarvis
 import ".."
 
 PanelPage {

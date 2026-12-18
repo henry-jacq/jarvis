@@ -1,4 +1,4 @@
-"""Expose the Python singletons to QML as ``import Holodesk`` (``Theme`` and ``Hud``).
+"""Expose the Python singletons to QML as ``import Jarvis`` (``Theme`` and ``Hud``).
 
 The types are registered once per process; each engine asks the provider for
 the instances current at load time, so tests can build fresh stacks.
@@ -12,7 +12,7 @@ from PySide6.QtQml import QQmlEngine, qmlRegisterSingletonType
 from jarvis.desktop.ui.bridge import HudBridge
 from jarvis.desktop.ui.theme import ThemeController
 
-QML_URI = "Holodesk"
+QML_URI = "Jarvis"
 
 _current: dict[str, QObject] = {}
 _registered = False

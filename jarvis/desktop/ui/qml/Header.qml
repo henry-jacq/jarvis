@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Window
-import Holodesk
+import Jarvis
 
 // Title, panel tabs and window controls. Drag anywhere empty to move the window.
 Item {
@@ -20,16 +20,34 @@ Item {
         spacing: 2
 
         HudText {
-            text: "HOLODESK"
+            objectName: "title"
+            text: "JARVIS"
             font.pixelSize: Theme.font.size + 7
             font.letterSpacing: 4
             font.weight: Font.DemiBold
         }
-        HudText {
-            text: Hud.listening ? qsTr("Listening…") : qsTr("Standing by")
-            color: Hud.listening ? Theme.color.accent_glow : Theme.color.text_dim
-            font.pixelSize: Theme.font.size - 1
-            font.letterSpacing: 1.5
+        Row {
+            spacing: 8
+            HudText {
+                objectName: "subtitle"
+                text: "HOLODESK"
+                color: Theme.color.text_dim
+                font.pixelSize: Theme.font.size - 3
+                font.letterSpacing: 2.5
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            HudText {
+                text: "·"
+                color: Theme.color.text_dim
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            HudText {
+                text: Hud.listening ? qsTr("Listening…") : qsTr("Standing by")
+                color: Hud.listening ? Theme.color.accent_glow : Theme.color.text_dim
+                font.pixelSize: Theme.font.size - 1
+                font.letterSpacing: 1.5
+                anchors.verticalCenter: parent.verticalCenter
+            }
         }
     }
 

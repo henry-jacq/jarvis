@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import signal
 import sys
 from pathlib import Path
@@ -31,32 +32,48 @@ from jarvis.desktop.ui.registry import expose
 from jarvis.desktop.ui.theme import ThemeController
 from jarvis.desktop.ui.window import WindowController
 
-log = logging.getLogger("holodesk")
+log = logging.getLogger("jarvis.desktop")
+
+SETTINGS_FILE = "desktop.json"
+CONFIG_DIR_ENV = "JARVIS_CONFIG_DIR"
 
 QML_MAIN = Path(__file__).parent / "ui" / "qml" / "Main.qml"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="holodesk", description="Holodesk: a Jarvis-style desktop HUD.")
+    p = argparse.ArgumentParser(prog="jarvis desktop", description="Jarvis desktop: the holographic HUD (Holodesk).")
     p.add_argument("--theme", choices=available_themes(), help="theme to use (default: the last one used)")
     p.add_argument("--on-top", action="store_true", help="keep the window above other windows")
     p.add_argument("--opaque", action="store_true", help="opaque panel, for systems without transparency")
     p.add_argument("--mic", action="store_true", help="drive the waveform from the microphone level")
     p.add_argument("--expanded", action="store_true", help="start with the panel open")
-    p.add_argument("--config-dir", type=Path, help="where settings.json lives")
+    p.add_argument("--config-dir", type=Path, help=f"where {SETTINGS_FILE} lives (default: the Jarvis app-data folder)")
     p.add_argument("--benchmark", type=float, metavar="SECONDS",
                    help="run a scripted tour of the HUD, print frame timing as JSON and exit")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
-    p.add_argument("--version", action="version", version=f"holodesk {__version__}")
+    p.add_argument("--version", action="version", version=f"jarvis {__version__}")
     return p.parse_args(argv)
 
 
 def _config_dir(args: argparse.Namespace) -> Path:
     if args.config_dir:
         return args.config_dir
-    if env := os.environ.get("HOLODESK_CONFIG_DIR"):
+    if env := os.environ.get(CONFIG_DIR_ENV):
         return Path(env)
     return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation))
+
+
+def _adopt_legacy_settings(path: Path) -> None:
+    """Copy settings saved before the rename (``<app data>/Holodesk/settings.json``) once."""
+    legacy = path.parent.parent / "Holodesk" / "settings.json"
+    if path.exists() or not legacy.is_file():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(legacy, path)
+        log.info("Adopted settings from %s", legacy)
+    except OSError as exc:  # never block start-up on this
+        log.warning("Could not adopt legacy settings from %s: %s", legacy, exc)
 
 
 class _FrameTicker(QObject):
@@ -76,7 +93,7 @@ class _FrameTicker(QObject):
         self._stats.tick()
 
 
-class Holodesk:
+class DesktopApp:
     """Owns every long-lived object; everything is built inside the running loop."""
 
     def __init__(self, app: QGuiApplication, args: argparse.Namespace) -> None:
@@ -93,7 +110,10 @@ class Holodesk:
     def _build(self) -> None:
         args = self.args
         self.bus = EventBus()
-        self.store = SettingsStore(_config_dir(args) / "settings.json", persist=args.benchmark is None)
+        settings_path = _config_dir(args) / SETTINGS_FILE
+        if not args.config_dir and not os.environ.get(CONFIG_DIR_ENV):
+            _adopt_legacy_settings(settings_path)
+        self.store = SettingsStore(settings_path, persist=args.benchmark is None)
         self.settings = self.store.load()
         if args.theme:
             self.settings.theme = args.theme
@@ -184,18 +204,18 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.setdefault("QSG_INFO", "1")  # logs the GPU adapter Qt picked
     QQuickWindow.setDefaultAlphaBuffer(True)
     app = QGuiApplication(sys.argv[:1])
-    app.setApplicationName("Holodesk")
+    app.setApplicationName("Jarvis")
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
 
-    holodesk = Holodesk(app, args)
+    desktop = DesktopApp(app, args)
     try:
-        return asyncio.run(holodesk.run(), loop_factory=qasync.QEventLoop)
+        return asyncio.run(desktop.run(), loop_factory=qasync.QEventLoop)
     finally:
-        engine = getattr(holodesk, "engine", None)
+        engine = getattr(desktop, "engine", None)
         if engine is not None:
             engine.deleteLater()
-            del holodesk.engine
+            del desktop.engine
 
 
 if __name__ == "__main__":

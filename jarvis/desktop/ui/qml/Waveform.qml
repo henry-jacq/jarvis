@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 
 // Scrolling level bars, mirrored around the centre line.
 Item {

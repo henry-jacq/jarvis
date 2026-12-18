@@ -1,4 +1,4 @@
-"""Compile src/holodesk/ui/shaders/*.frag to .qsb with PySide6's qsb tool.
+"""Compile jarvis/desktop/ui/shaders/*.frag to .qsb with PySide6's qsb tool.
 
 Run after editing a shader:  uv run python scripts/build_shaders.py
 The .qsb files are committed so running the app needs no shader tools.

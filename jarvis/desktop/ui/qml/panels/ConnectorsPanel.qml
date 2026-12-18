@@ -1,5 +1,5 @@
 import QtQuick
-import Holodesk
+import Jarvis
 import ".."
 
 PanelPage {
