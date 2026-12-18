@@ -1,17 +1,20 @@
 """
-Pluggable LLM provider layer.
+Pluggable LLM provider layer, running on Pydantic AI.
 
     from jarvis.engine.llm import generate, LLMRequest
     resp = generate("anthropic", LLMRequest(prompt="Hi", model="claude-opus-5-5"))
 
-Add a new protocol by subclassing LLMProvider and decorating it with
-@register_provider_type("name"); add a new endpoint for an existing protocol
+Add a new protocol by subclassing LLMProvider (implement build_model() to return a
+Pydantic AI model) and decorating it with @register_provider_type("name"); add a new endpoint for an existing protocol
 via llm_providers.json (see llm_providers.example.json).
 """
 from typing import Any, Dict, Optional
 
 from jarvis.engine.llm.base import LLMProvider, LLMProviderError, LLMRequest, LLMResponse, ProviderConfig
 from jarvis.engine.llm.registry import (
+    ChatResult,
+    api_key_names,
+    chat,
     generate,
     get_provider,
     get_provider_configs,
@@ -51,7 +54,7 @@ class UnifiedLLMProvider:
 
 __all__ = [
     "LLMProvider", "LLMProviderError", "LLMRequest", "LLMResponse", "ProviderConfig",
-    "UnifiedLLMProvider", "generate", "get_provider", "get_provider_configs",
+    "UnifiedLLMProvider", "ChatResult", "api_key_names", "chat", "generate", "get_provider", "get_provider_configs",
     "list_provider_types", "list_providers", "register_provider", "register_provider_type",
     "reload_providers",
 ]

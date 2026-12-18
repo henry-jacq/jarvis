@@ -1,36 +1,28 @@
-from jarvis.engine.llm.base import LLMProvider, LLMRequest, LLMResponse
+import httpx2
+from pydantic_ai.models import Model
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.ollama import OllamaProvider as PydanticOllamaProvider
+
+from jarvis.engine.llm.base import LLMProvider, LLMRequest
 from jarvis.engine.llm.registry import register_provider_type
 
 
 @register_provider_type("ollama")
 class OllamaProvider(LLMProvider):
-    """Ollama native API (`/api/chat`). Works for local or remote Ollama servers."""
+    """Ollama (local or remote) through its OpenAI-compatible `/v1` API, on Pydantic AI.
+
+    `base_url` is the server root (http://localhost:11434); `/v1` is added here.
+    """
 
     default_base_url = "http://localhost:11434"
 
-    def generate(self, request: LLMRequest) -> LLMResponse:
-        model = self.resolve_model(request)
-        messages = request.chat_messages()
-        if request.system_prompt:
-            messages = [{"role": "system", "content": request.system_prompt}] + messages
-
-        options = dict(self.config.options.get("model_options", {}))
-        if request.temperature is not None:
-            options["temperature"] = request.temperature
-        if request.max_tokens:
-            options["num_predict"] = request.max_tokens
-        if request.stop:
-            options["stop"] = request.stop
-
-        payload = {"model": model, "messages": messages, "stream": False, "options": options, **request.extra}
-        data = self._post_json("/api/chat", payload)
-
-        return LLMResponse(
-            text=(data.get("message") or {}).get("content", ""),
-            provider=self.config.name,
-            model=data.get("model", model),
-            input_tokens=data.get("prompt_eval_count", 0) or 0,
-            output_tokens=data.get("eval_count", 0) or 0,
-            stop_reason=data.get("done_reason"),
-            raw=data,
+    def build_model(self, request: LLMRequest, http_client: httpx2.AsyncClient) -> Model:
+        root = (self.config.base_url or self.default_base_url).rstrip("/")
+        if not root.endswith("/v1"):
+            root += "/v1"
+        return OpenAIChatModel(
+            self.resolve_model(request),
+            provider=PydanticOllamaProvider(base_url=root, api_key=self.config.api_key, http_client=http_client),
+            profile={"openai_chat_supports_max_completion_tokens": False},
+            settings=self.model_settings(request),
         )

@@ -12,10 +12,17 @@ import json
 import logging
 import os
 import threading
-from dataclasses import replace
-from typing import Any, Dict, List, Optional, Type
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, replace
+from typing import Any, Dict, List, Optional, Sequence, Type
 
-from jarvis.engine.llm.base import LLMProvider, LLMProviderError, LLMRequest, LLMResponse, ProviderConfig
+from pydantic_ai.direct import model_request
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.fallback import FallbackModel
+from pydantic_ai.tools import ToolDefinition
+
+from jarvis.engine.llm.base import LLMProvider, LLMProviderError, LLMRequest, LLMResponse, ProviderConfig, run_sync
 
 from jarvis.kernel.secrets import get_secret
 
@@ -235,3 +242,86 @@ def generate(provider_name: str, request: LLMRequest, fallback: Optional[str] = 
         response = get_provider(fallback_name).generate(replace(request, model=None))
         response.fallback_reason = str(e)
         return response
+
+
+@dataclass
+class ChatResult:
+    """One model turn from `chat()`: the response, who answered, and why the fallback did if it did."""
+    response: ModelResponse
+    provider: str
+    fallback_reason: Optional[str] = None
+
+
+def _fallback_provider(provider_name: str, fallback: Optional[str]) -> Optional[LLMProvider]:
+    from jarvis.kernel.config import settings
+    name = settings.LLM_FALLBACK_PROVIDER if fallback is None else fallback
+    if not name or name.lower() == (provider_name or "").lower():
+        return None
+    return get_provider(name)
+
+
+def chat(
+    provider_name: str,
+    messages: Sequence[ModelMessage],
+    request: LLMRequest,
+    tools: Sequence[ToolDefinition] = (),
+    fallback: Optional[str] = None,
+) -> ChatResult:
+    """
+    One request with Pydantic AI messages and native tool definitions (the agent tool loop).
+
+    When a fallback provider is configured (as for `generate`), the request runs on a
+    Pydantic AI `FallbackModel`: if the requested provider fails, the fallback answers
+    with its own default model and `fallback_reason` says why.
+    """
+    try:
+        primary: Optional[LLMProvider] = get_provider(provider_name)
+        config_error: Optional[LLMProviderError] = None
+    except LLMProviderError as e:
+        primary, config_error = None, e
+    backup = _fallback_provider(provider_name, fallback)
+    if backup is not None and not backup.supports_native_tools:
+        backup = None  # a text-only fallback cannot continue a tool conversation
+    if primary is None:
+        if backup is None:
+            raise config_error
+        logger.warning(f"LLM provider '{provider_name}' unavailable ({config_error}); falling back to '{backup.config.name}'.")
+        return ChatResult(backup.request(messages, replace(request, model=None), tools), backup.config.name,
+                          str(config_error))
+    if not primary.supports_native_tools:
+        raise LLMProviderError(f"Provider '{primary.config.name}' does not support native tool calling.",
+                               provider=primary.config.name)
+    if backup is None:
+        return ChatResult(primary.request(messages, request, tools), primary.config.name)
+
+    failures: List[BaseException] = []
+
+    def record_failure(exc: Exception) -> bool:
+        failures.append(exc)
+        return True
+
+    async def run() -> ModelResponse:
+        async with AsyncExitStack() as stack:
+            backup_model = backup.build_model(replace(request, model=None),
+                                              await stack.enter_async_context(backup.http_client()))
+            try:
+                primary_model = primary.build_model(request, await stack.enter_async_context(primary.http_client()))
+            except LLMProviderError as e:  # e.g. no model configured
+                failures.append(e)
+                model = backup_model
+            else:
+                model = FallbackModel(primary_model, backup_model, fallback_on=record_failure)
+            return await model_request(
+                model, list(messages), model_request_parameters=ModelRequestParameters(function_tools=list(tools))
+            )
+
+    try:
+        response = run_sync(run())
+    except Exception as exc:  # noqa: BLE001 - both models failed, or a bug in the request
+        cause = failures[0] if failures else exc
+        raise primary.error(cause) from exc
+    if failures:
+        reason = str(primary.error(failures[0]))
+        logger.warning(f"LLM provider '{provider_name}' failed ({reason}); fell back to '{backup.config.name}'.")
+        return ChatResult(response, backup.config.name, reason)
+    return ChatResult(response, primary.config.name)

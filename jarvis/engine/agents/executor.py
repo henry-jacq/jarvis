@@ -1,51 +1,84 @@
+"""The simple agent executor: one agent invocation with permission-gated tools.
+
+The loop is: build context -> call the model -> run requested tools through the
+permission engine -> feed results back -> ... until the model answers without tools,
+a tool needs human approval, or MAX_TOOL_ROUNDS is reached.
+
+Two tool modes:
+- **native**: the provider runs on Pydantic AI with native tool calling, so tools are
+  sent as function definitions and come back as tool calls;
+- **directives**: for providers without native tool calling (or `native_tools: false`),
+  the model writes `TOOL: name({...})` lines, as before.
+
+Both modes accept `MEMORY: {...}` lines, and a REVIEW decision always creates an
+approval request and pauses the execution (WAITING_FOR_APPROVAL) until a person decides.
+"""
 import json
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, TypedDict, List
+from typing import Dict, Any, Optional, List
+
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import ToolDefinition
 from sqlalchemy.orm import Session
-from langgraph.graph import StateGraph, END
 
 from jarvis.kernel.config import settings
 from jarvis.engine.models.executions import Execution, ExecutionEvent, ExecutionApprovalRequest
 from jarvis.engine.agents.agent_service import AgentService
 from jarvis.engine.projects.project_service import ProjectService
 from jarvis.engine.agents.context_builder import ContextBuilder
+from jarvis.engine.tools.builtin import BUILTIN_TOOL_MAP
 from jarvis.engine.tools.tool_registry import ToolRegistry
 from jarvis.engine.memory.memory_manager import MemoryManager
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
-from jarvis.engine.agents.directives import parse_directives
-from jarvis.engine.llm import UnifiedLLMProvider
+from jarvis.engine.agents.directives import MAX_TOOL_CALLS_PER_TURN, ToolCall, parse_directives
+from jarvis.engine.llm import LLMProviderError, LLMRequest, UnifiedLLMProvider, chat, get_provider
+from jarvis.engine.llm.base import response_stop_reason, response_text
 
 # Cap on serialized tool output fed back to the model per round.
 MAX_TOOL_RESULT_CHARS = 8000
 DEFAULT_MEMORY_WRITE_SCOPES = ["agent", "project"]
 
 
-class SimpleAgentState(TypedDict):
+@dataclass
+class _Run:
+    """Mutable state of one execution."""
     execution_id: str
     task: str
     agent_id: str
     project_id: Optional[str]
-    context: Optional[Dict[str, Any]]
     composed_prompt: str
     system_prompt: str
     agent_version: Any
-    llm_output: Optional[Dict[str, Any]]
-    tool_results: List[Dict[str, Any]]
-    round_tool_results: List[Dict[str, Any]]
-    tool_round: int
-    pending_approvals: int
-    final_response: str
-    status: str
-    error: Optional[str]
-    input_tokens: int
-    output_tokens: int
-    total_tokens: int
+    native: bool
+    tool_definitions: List[ToolDefinition] = field(default_factory=list)
+    messages: List[ModelMessage] = field(default_factory=list)
+    last_response: Optional[ModelResponse] = None
+    final_response: str = ""
+    tool_results: List[Dict[str, Any]] = field(default_factory=list)
+    round_tool_results: List[Dict[str, Any]] = field(default_factory=list)
+    tool_round: int = 0
+    pending_approvals: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
 
 
 class SimpleAgentExecutor:
     """
-    LangGraph-backed Simple Agent Execution Harness.
+    Simple Agent Execution Harness.
     Executes a single agent invocation using structured execution context,
     permission-gated tool execution with results fed back to the model
     (bounded by MAX_TOOL_ROUNDS), token accounting, and policy-checked
@@ -105,13 +138,16 @@ class SimpleAgentExecutor:
         # 4. Record Initial Event
         self._record_event(execution.id, "execution_started", {"agent_id": agent.id, "version": agent_version.version})
 
-        # 5. Build Execution Context
+        # 5. Build Execution Context (native tool calling when the provider supports it)
+        visible_tools = ContextBuilder._visible_tools(agent_version.tool_policy or {})
+        native = bool(visible_tools) and self._supports_native_tools(agent_version.model_provider)
         exec_ctx = self.context_builder.build_context(
             task=task,
             agent=agent,
             agent_version=agent_version,
             project=project,
-            override_config=override_config
+            override_config=override_config,
+            native_tools=native,
         )
         execution.configuration_snapshot = exec_ctx.to_dict()
         self.db.commit()
@@ -120,60 +156,41 @@ class SimpleAgentExecutor:
         if prompt_overlay:
             system_prompt += f"\n\n[WORKFLOW OVERLAY INSTRUCTIONS]\n{prompt_overlay}"
 
-        # 6. Build and Run LangGraph Execution Flow:
-        #    prepare_context -> call_llm -> process_tools_and_memory -> (call_llm again | END)
-        workflow = StateGraph(SimpleAgentState)
-        workflow.add_node("prepare_context", self._node_prepare_context)
-        workflow.add_node("call_llm", self._node_call_llm)
-        workflow.add_node("process_tools_and_memory", self._node_process_tools_and_memory)
-
-        workflow.set_entry_point("prepare_context")
-        workflow.add_edge("prepare_context", "call_llm")
-        workflow.add_edge("call_llm", "process_tools_and_memory")
-        workflow.add_conditional_edges(
-            "process_tools_and_memory",
-            self._route_after_tools,
-            {"call_llm": "call_llm", "end": END},
+        run = _Run(
+            execution_id=execution.id,
+            task=task,
+            agent_id=agent.id,
+            project_id=project.id if project else None,
+            composed_prompt=exec_ctx.composed_prompt,
+            system_prompt=system_prompt,
+            agent_version=agent_version,
+            native=native,
+            tool_definitions=self._tool_definitions(exec_ctx.tools_allowed) if native else [],
         )
-        app = workflow.compile()
+        if native:
+            run.messages = [ModelRequest(parts=[SystemPromptPart(system_prompt), UserPromptPart(exec_ctx.composed_prompt)])]
 
-        initial_state: SimpleAgentState = {
-            "execution_id": execution.id,
-            "task": task,
-            "agent_id": agent.id,
-            "project_id": project.id if project else None,
-            "context": exec_ctx.to_dict(),
-            "composed_prompt": exec_ctx.composed_prompt,
-            "system_prompt": system_prompt,
-            "agent_version": agent_version,
-            "llm_output": None,
-            "tool_results": [],
-            "round_tool_results": [],
-            "tool_round": 0,
-            "pending_approvals": 0,
-            "final_response": "",
-            "status": "RUNNING",
-            "error": None,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "total_tokens": 0
-        }
-
+        # 6. Run the loop: call the model, run tools, feed results back
         try:
-            final_state = app.invoke(
-                initial_state,
-                config={"recursion_limit": 10 + 3 * max(1, settings.MAX_TOOL_ROUNDS)},
-            )
+            self._record_event(run.execution_id, "context_prepared", {
+                "composed_prompt_len": len(run.composed_prompt),
+                "tool_mode": "native" if native else "directives",
+            })
+            while True:
+                self._call_llm(run)
+                self._process_tools_and_memory(run)
+                if not self._should_continue(run):
+                    break
 
-            execution.status = "WAITING_FOR_APPROVAL" if final_state["pending_approvals"] else "COMPLETED"
+            execution.status = "WAITING_FOR_APPROVAL" if run.pending_approvals else "COMPLETED"
             execution.output_data = {
-                "response": final_state["final_response"],
-                "tool_results": final_state["tool_results"],
-                "tool_rounds": final_state["tool_round"],
+                "response": run.final_response,
+                "tool_results": run.tool_results,
+                "tool_rounds": run.tool_round,
             }
-            execution.input_tokens = final_state["input_tokens"]
-            execution.output_tokens = final_state["output_tokens"]
-            execution.total_tokens = final_state["total_tokens"]
+            execution.input_tokens = run.input_tokens
+            execution.output_tokens = run.output_tokens
+            execution.total_tokens = run.total_tokens
 
         except Exception as e:
             execution.status = "FAILED"
@@ -188,117 +205,173 @@ class SimpleAgentExecutor:
         self.db.refresh(execution)
         return execution
 
-    # ── graph nodes ────────────────────────────────────────────────────────
+    # ── model calls ────────────────────────────────────────────────────────
 
-    def _node_prepare_context(self, state: SimpleAgentState) -> Dict[str, Any]:
-        self._record_event(state["execution_id"], "context_prepared", {"composed_prompt_len": len(state["composed_prompt"])})
-        return {"status": "CONTEXT_READY"}
+    @staticmethod
+    def _supports_native_tools(provider_name: str) -> bool:
+        try:
+            return get_provider(provider_name).supports_native_tools
+        except LLMProviderError:
+            return False  # unknown or misconfigured: the directive path falls back as before
 
-    def _node_call_llm(self, state: SimpleAgentState) -> Dict[str, Any]:
-        agent_ver = state["agent_version"]
-        provider = UnifiedLLMProvider(
-            provider=agent_ver.model_provider,
-            model_name=agent_ver.model_name,
-            temperature=agent_ver.temperature
-        )
+    @staticmethod
+    def _tool_definitions(tool_names: List[str]) -> List[ToolDefinition]:
+        return [
+            ToolDefinition(
+                name=name,
+                description=BUILTIN_TOOL_MAP[name]["description"],
+                parameters_json_schema=BUILTIN_TOOL_MAP[name].get("input_schema") or {"type": "object", "properties": {}},
+            )
+            for name in tool_names if name in BUILTIN_TOOL_MAP
+        ]
 
-        prompt = state["composed_prompt"]
-        if state["tool_round"] > 0:
-            prompt = self._prompt_with_tool_results(state)
-
-        self._record_event(state["execution_id"], "llm_call_started", {
+    def _call_llm(self, run: _Run) -> None:
+        agent_ver = run.agent_version
+        self._record_event(run.execution_id, "llm_call_started", {
             "provider": agent_ver.model_provider,
             "model": agent_ver.model_name,
-            "round": state["tool_round"],
+            "round": run.tool_round,
         })
-
-        res = provider.generate(prompt=prompt, system_prompt=state["system_prompt"])
+        if run.native:
+            result = chat(
+                agent_ver.model_provider,
+                run.messages,
+                LLMRequest(prompt="", model=agent_ver.model_name, temperature=agent_ver.temperature),
+                tools=run.tool_definitions,
+            )
+            response = result.response
+            run.last_response = response
+            run.messages.append(response)
+            res = {
+                "text": response_text(response),
+                "provider": result.provider,
+                "model": response.model_name,
+                "input_tokens": response.usage.input_tokens or 0,
+                "output_tokens": response.usage.output_tokens or 0,
+                "stop_reason": response_stop_reason(response),
+                "fallback_reason": result.fallback_reason,
+            }
+            res["total_tokens"] = res["input_tokens"] + res["output_tokens"]
+        else:
+            provider = UnifiedLLMProvider(
+                provider=agent_ver.model_provider,
+                model_name=agent_ver.model_name,
+                temperature=agent_ver.temperature
+            )
+            prompt = run.composed_prompt if run.tool_round == 0 else self._prompt_with_tool_results(run)
+            res = provider.generate(prompt=prompt, system_prompt=run.system_prompt)
 
         completed_payload = {
             "provider": res.get("provider"),
             "model": res.get("model"),
             "tokens": res.get("total_tokens", 0),
             "stop_reason": res.get("stop_reason"),
-            "round": state["tool_round"],
+            "round": run.tool_round,
         }
         if res.get("fallback_reason"):
             completed_payload["fallback_reason"] = res["fallback_reason"]
-        self._record_event(state["execution_id"], "llm_call_completed", completed_payload)
+        self._record_event(run.execution_id, "llm_call_completed", completed_payload)
 
-        return {
-            "llm_output": res,
-            "final_response": res.get("text", ""),
-            "input_tokens": state["input_tokens"] + res.get("input_tokens", 0),
-            "output_tokens": state["output_tokens"] + res.get("output_tokens", 0),
-            "total_tokens": state["total_tokens"] + res.get("total_tokens", 0),
-        }
+        run.final_response = res.get("text", "")
+        run.input_tokens += res.get("input_tokens", 0)
+        run.output_tokens += res.get("output_tokens", 0)
 
-    def _node_process_tools_and_memory(self, state: SimpleAgentState) -> Dict[str, Any]:
+    # ── tools and memory ───────────────────────────────────────────────────
+
+    def _process_tools_and_memory(self, run: _Run) -> None:
         """Runs requested tools through the permission engine and persists permitted memory proposals."""
-        execution_id = state["execution_id"]
-        project_id = state["project_id"]
-        parsed = parse_directives(state["final_response"])
+        execution_id = run.execution_id
+        parsed = parse_directives(run.final_response)
 
         for err in parsed.errors:
             self._record_event(execution_id, "directive_parse_error", {"error": err})
 
         round_results: List[Dict[str, Any]] = []
-        pending = state["pending_approvals"]
-        for call in parsed.tool_calls:
-            self._record_event(execution_id, "tool_requested", {"tool_name": call.name, "args": call.args})
-            res = self.tool_registry.execute_tool(
-                agent_version=state["agent_version"],
-                tool_name=call.name,
-                tool_args=call.args,
-                execution_id=execution_id,
-                project_id=project_id
-            )
-            res = {**res, "args": call.args}
-            if res.get("status") == "pending_approval":
-                pending += 1
-            self._record_event(execution_id, "tool_executed", res)
-            round_results.append(res)
+        returns: List[ToolReturnPart] = []
 
-        # Malformed tool calls are fed back so the model can correct itself.
-        round_results.extend({"status": "error", "error": err} for err in parsed.errors if err.startswith("TOOL"))
+        native_calls: List[ToolCallPart] = list(run.last_response.tool_calls) if run.native and run.last_response else []
+        for index, part in enumerate(native_calls):
+            if index >= MAX_TOOL_CALLS_PER_TURN:
+                res = {"status": "error", "tool_name": part.tool_name,
+                       "error": f"TOOL {part.tool_name}: more than {MAX_TOOL_CALLS_PER_TURN} tool calls in one turn; ignored."}
+            else:
+                try:
+                    args = part.args_as_dict()
+                    if "INVALID_JSON" in args:  # Pydantic AI's marker for arguments that aren't JSON
+                        raise ValueError(f"not a JSON object: {str(args['INVALID_JSON'])[:200]}")
+                except Exception as e:  # malformed arguments from the model
+                    res = {"status": "error", "tool_name": part.tool_name, "error": f"TOOL {part.tool_name}: invalid arguments: {e}"}
+                else:
+                    res = self._run_tool(run, ToolCall(name=part.tool_name, args=args))
+            round_results.append(res)
+            returns.append(ToolReturnPart(tool_name=part.tool_name, content=self._clip(res), tool_call_id=part.tool_call_id))
+
+        directive_results = [self._run_tool(run, call) for call in parsed.tool_calls]
+        # Malformed tool directives are fed back so the model can correct itself.
+        directive_results.extend({"status": "error", "error": err} for err in parsed.errors if err.startswith("TOOL"))
+        round_results.extend(directive_results)
 
         for mem_data in parsed.memories:
-            self._persist_memory(state, mem_data)
+            self._persist_memory(run, mem_data)
 
-        return {
-            "tool_results": state["tool_results"] + round_results,
-            "round_tool_results": round_results,
-            "tool_round": state["tool_round"] + (1 if round_results else 0),
-            "pending_approvals": pending,
-        }
+        if run.native and (returns or directive_results):
+            parts: list = list(returns)
+            if directive_results:
+                parts.append(UserPromptPart(
+                    f"=== TOOL RESULTS (round {run.tool_round}) ===\n{self._clip(directive_results)}"
+                ))
+            run.messages.append(ModelRequest(parts=parts))
 
-    def _route_after_tools(self, state: SimpleAgentState) -> str:
-        if not state["round_tool_results"]:
-            return "end"  # model answered without requesting tools
-        if state["pending_approvals"]:
-            return "end"  # wait for a human before continuing
-        if state["tool_round"] >= settings.MAX_TOOL_ROUNDS:
-            self._record_event(state["execution_id"], "tool_round_limit_reached",
+        run.tool_results = run.tool_results + round_results
+        run.round_tool_results = round_results
+        run.tool_round += 1 if round_results else 0
+
+    def _run_tool(self, run: _Run, call: ToolCall) -> Dict[str, Any]:
+        self._record_event(run.execution_id, "tool_requested", {"tool_name": call.name, "args": call.args})
+        res = self.tool_registry.execute_tool(
+            agent_version=run.agent_version,
+            tool_name=call.name,
+            tool_args=call.args,
+            execution_id=run.execution_id,
+            project_id=run.project_id
+        )
+        res = {**res, "args": call.args}
+        if res.get("status") == "pending_approval":
+            run.pending_approvals += 1
+        self._record_event(run.execution_id, "tool_executed", res)
+        return res
+
+    def _should_continue(self, run: _Run) -> bool:
+        if not run.round_tool_results:
+            return False  # model answered without requesting tools
+        if run.pending_approvals:
+            return False  # wait for a human before continuing
+        if run.tool_round >= settings.MAX_TOOL_ROUNDS:
+            self._record_event(run.execution_id, "tool_round_limit_reached",
                                {"max_tool_rounds": settings.MAX_TOOL_ROUNDS})
-            return "end"
-        return "call_llm"
+            return False
+        return True
 
     # ── helpers ────────────────────────────────────────────────────────────
 
-    def _prompt_with_tool_results(self, state: SimpleAgentState) -> str:
-        results = json.dumps(state["round_tool_results"], default=str, indent=1)
-        if len(results) > MAX_TOOL_RESULT_CHARS:
-            results = results[:MAX_TOOL_RESULT_CHARS] + "\n...[truncated]"
+    @staticmethod
+    def _clip(results: Any) -> str:
+        text = json.dumps(results, default=str, indent=1)
+        if len(text) > MAX_TOOL_RESULT_CHARS:
+            text = text[:MAX_TOOL_RESULT_CHARS] + "\n...[truncated]"
+        return text
+
+    def _prompt_with_tool_results(self, run: _Run) -> str:
         return (
-            f"{state['composed_prompt']}\n\n"
-            f"=== YOUR PREVIOUS RESPONSE ===\n{state['final_response']}\n\n"
-            f"=== TOOL RESULTS (round {state['tool_round']}) ===\n{results}\n\n"
+            f"{run.composed_prompt}\n\n"
+            f"=== YOUR PREVIOUS RESPONSE ===\n{run.final_response}\n\n"
+            f"=== TOOL RESULTS (round {run.tool_round}) ===\n{self._clip(run.round_tool_results)}\n\n"
             f"Continue the task using these results. Only request another tool if you still need it."
         )
 
-    def _persist_memory(self, state: SimpleAgentState, mem_data: Dict[str, Any]) -> None:
-        execution_id = state["execution_id"]
-        policy = state["agent_version"].memory_policy or {}
+    def _persist_memory(self, run: _Run, mem_data: Dict[str, Any]) -> None:
+        execution_id = run.execution_id
+        policy = run.agent_version.memory_policy or {}
         scope = str(mem_data.get("scope", "agent")).lower()
 
         if not policy.get("write", True):
@@ -311,7 +384,7 @@ class SimpleAgentExecutor:
                                {"reason": f"Scope '{scope}' not in write_scopes {write_scopes}.", "proposal": mem_data})
             return
 
-        target_id = state["agent_id"] if scope == "agent" else state["project_id"] if scope == "project" else None
+        target_id = run.agent_id if scope == "agent" else run.project_id if scope == "project" else None
         try:
             if not (mem_data.get("key") and mem_data.get("content")):
                 raise ValueError("Memory proposal requires 'key' and 'content'.")

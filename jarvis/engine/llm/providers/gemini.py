@@ -1,55 +1,34 @@
-from jarvis.engine.llm.base import LLMProvider, LLMRequest, LLMResponse, LLMProviderError
+import httpx2
+from pydantic_ai.models import Model
+from pydantic_ai.models.google import GoogleModel
+from pydantic_ai.providers.google import GoogleProvider
+
+from jarvis.engine.llm.base import LLMProvider, LLMRequest
 from jarvis.engine.llm.registry import register_provider_type
+
+_DEFAULT_API_ROOT = "https://generativelanguage.googleapis.com"
 
 
 @register_provider_type("gemini")
 class GeminiProvider(LLMProvider):
-    """Google Gemini API (`models/{model}:generateContent`)."""
+    """Google Gemini API through Pydantic AI's `GoogleModel` (google-genai SDK underneath)."""
 
-    default_base_url = "https://generativelanguage.googleapis.com/v1beta"
+    default_base_url = f"{_DEFAULT_API_ROOT}/v1beta"
     requires_api_key = True
 
-    def generate(self, request: LLMRequest) -> LLMResponse:
-        model = self.resolve_model(request)
-        contents = [
-            {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
-            for m in request.chat_messages()
-        ]
-        payload = {"contents": contents}
-        if request.system_prompt:
-            payload["systemInstruction"] = {"parts": [{"text": request.system_prompt}]}
-
-        gen_cfg = {}
-        if request.temperature is not None:
-            gen_cfg["temperature"] = request.temperature
-        if request.max_tokens:
-            gen_cfg["maxOutputTokens"] = request.max_tokens
-        if request.stop:
-            gen_cfg["stopSequences"] = request.stop
-        if gen_cfg:
-            payload["generationConfig"] = gen_cfg
-        payload.update(request.extra)
-
-        data = self._post_json(
-            f"/models/{model}:generateContent",
-            payload,
-            headers={"x-goog-api-key": self.config.api_key},
-        )
-
-        candidates = data.get("candidates") or []
-        if not candidates:
-            feedback = data.get("promptFeedback")
-            raise LLMProviderError(f"{self.config.name}: no candidates returned ({feedback})", provider=self.config.name)
-        cand = candidates[0]
-        text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []))
-        usage = data.get("usageMetadata") or {}
-
-        return LLMResponse(
-            text=text,
-            provider=self.config.name,
-            model=data.get("modelVersion", model),
-            input_tokens=usage.get("promptTokenCount", 0) or 0,
-            output_tokens=usage.get("candidatesTokenCount", 0) or 0,
-            stop_reason=cand.get("finishReason"),
-            raw=data,
+    def build_model(self, request: LLMRequest, http_client: httpx2.AsyncClient) -> Model:
+        # The SDK adds the API version itself; accept base URLs written with or without it.
+        root = (self.config.base_url or _DEFAULT_API_ROOT).rstrip("/")
+        for suffix in ("/v1beta", "/v1"):
+            root = root.removesuffix(suffix)
+        settings = self.model_settings(request)
+        settings.pop("extra_body", None)  # not supported by the Google SDK
+        return GoogleModel(
+            self.resolve_model(request),
+            provider=GoogleProvider(
+                api_key=self.config.api_key,
+                http_client=http_client,
+                base_url=None if root == _DEFAULT_API_ROOT else root,
+            ),
+            settings=settings,
         )
