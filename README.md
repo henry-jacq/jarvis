@@ -298,13 +298,13 @@ uv run pytest
 
 Tests mirror the package: `tests/kernel/`, `tests/engine/`, `tests/service/`, `tests/mcp/`, `tests/desktop/`, plus `tests/test_cli.py`.
 
-**Engine (`tests/engine/`, 61 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools, and migrations that match the models exactly and adopt pre-migration databases.
+**Engine (`tests/engine/`, 66 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools, domain events, and migrations that match the models exactly and adopt pre-migration databases.
 
 **Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 142 tests):** event bus (including publishing from worker threads), configuration sources and the app-data folder, SQLite pragmas, keyring secrets, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
 
-**Service, MCP and CLI (9 tests):** the API routes, the MCP tool set, command dispatch, and the `db` and `secrets` commands.
+**Service, MCP and CLI (21 tests):** the REST endpoints end to end, the MCP tools against a temporary database, command dispatch, and the `db` and `secrets` commands.
 
-**212 tests, ~8s.**
+**229 tests, ~8s.**
 
 ---
 

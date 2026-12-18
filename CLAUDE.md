@@ -4,6 +4,7 @@ One codebase, one environment, one test suite, one package (`jarvis`) and one co
 
 - **`jarvis/kernel/`**: shared foundations: configuration, database, typed events and the event bus. No Qt, no domain logic.
 - **`jarvis/engine/`**: the runtime engine, grouped by capability: `agents/`, `workflows/`, `llm/`, `tools/`, `policy/`, `memory/`, `jobs/`, `conversations/`, `projects/`, `settings/`, plus `models/` (ORM) and `schemas/` (DTOs).
+- **`jarvis/engine/facade.py`**: `Jarvis`, the one API surfaces use. REST routers, MCP tools and CLI commands call only the facade (never services, executors or `db.query`); add a facade method when a surface needs something new. Domain events (`jarvis/engine/domain_events.py`) are published on the engine bus after each commit.
 - **`jarvis/service/`**: the engine service (FastAPI REST API with an embedded worker and scheduler). **`jarvis/mcp/`**: the MCP server for Claude Desktop. **`jarvis/cli/`**: the `jarvis` command.
 - **`jarvis/desktop/`**: the Jarvis desktop app (HUD named Holodesk): PySide6/QML holographic HUD; later webcam gestures, offline voice, a crisp Jarvis persona, connectors and a Windows installer.
 - **`main.py`, `mcp_server.py`**: compatibility shims for `jarvis serve` and `jarvis mcp`; don't add code there.

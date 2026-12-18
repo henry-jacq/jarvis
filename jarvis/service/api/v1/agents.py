@@ -1,34 +1,29 @@
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from jarvis.kernel.db import get_db
-from jarvis.engine.agents.agent_service import AgentService
+
+from fastapi import APIRouter, Depends
+
+from jarvis.engine.facade import Jarvis
 from jarvis.engine.schemas.agent import AgentCreate, AgentResponse, AgentVersionCreate, AgentVersionResponse
+from jarvis.service.deps import get_jarvis
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
+
 @router.post("", response_model=AgentResponse)
-def create_agent(payload: AgentCreate, db: Session = Depends(get_db)):
-    service = AgentService(db)
-    return service.create_agent(payload)
+def create_agent(payload: AgentCreate, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.create_agent(payload)
+
 
 @router.get("", response_model=List[AgentResponse])
-def list_agents(db: Session = Depends(get_db)):
-    service = AgentService(db)
-    return service.list_agents()
+def list_agents(jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.list_agents()
+
 
 @router.get("/{agent_id}", response_model=AgentResponse)
-def get_agent(agent_id: str, db: Session = Depends(get_db)):
-    service = AgentService(db)
-    agent = service.get_agent(agent_id)
-    if not agent:
-        raise HTTPException(status_code=404, detail="Agent not found.")
-    return agent
+def get_agent(agent_id: str, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.get_agent(agent_id)
+
 
 @router.post("/{agent_id}/versions", response_model=AgentVersionResponse)
-def publish_agent_version(agent_id: str, payload: AgentVersionCreate, db: Session = Depends(get_db)):
-    service = AgentService(db)
-    agent = service.get_agent(agent_id)
-    if not agent:
-        raise HTTPException(status_code=404, detail="Agent not found.")
-    return service.publish_new_version(agent_id, payload)
+def publish_agent_version(agent_id: str, payload: AgentVersionCreate, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.publish_agent_version(agent_id, payload)

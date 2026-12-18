@@ -163,3 +163,51 @@ class UiStateChanged(Event):
     listening: bool
     panel: str
     zoom: float
+
+
+# --- Engine domain events ----------------------------------------------------
+# Published after each database commit (see jarvis.engine.domain_events). The
+# execution_events and audit_events rows stay the durable record; these are the
+# live view. JobUpdate and ConnectorStatus above are shared with the HUD.
+
+
+class ExecutionUpdated(Event):
+    """An agent or workflow execution changed status or recorded a step."""
+
+    execution_id: str
+    #: Set when the execution's status changed: PENDING, RUNNING, COMPLETED, FAILED, ...
+    status: str | None = None
+    #: Set when the execution recorded a step: agent_start, tool_request, tool_response, ...
+    step: str | None = None
+
+
+class ApprovalRequested(Event):
+    """The permission engine wants a person to approve a node or a tool call."""
+
+    approval_id: str
+    execution_id: str
+    request_type: str
+    tool_name: str | None = None
+    node_key: str | None = None
+
+
+class ApprovalResolved(Event):
+    approval_id: str
+    execution_id: str
+    #: APPROVED or REJECTED.
+    decision: str
+
+
+class ScheduleFired(Event):
+    schedule_id: str
+    name: str
+    next_run: datetime | None = None
+
+
+class MemoryChanged(Event):
+    """Memory in one scope changed in one commit (decay can touch many rows at once)."""
+
+    scope: Literal["global", "agent", "project"]
+    added: int = 0
+    updated: int = 0
+    removed: int = 0

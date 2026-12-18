@@ -1,12 +1,14 @@
-from typing import List, Optional
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.orm import Session
-from pydantic import BaseModel, ConfigDict
 from datetime import datetime
-from jarvis.kernel.db import get_db
-from jarvis.engine.models.security import AuditEvent
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, ConfigDict
+
+from jarvis.engine.facade import Jarvis
+from jarvis.service.deps import get_jarvis
 
 router = APIRouter(prefix="/audit", tags=["Audit & Security"])
+
 
 class AuditEventResponse(BaseModel):
     id: str
@@ -22,6 +24,7 @@ class AuditEventResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+
 @router.get("", response_model=List[AuditEventResponse])
 def list_audit_events(
     action: Optional[str] = Query(None, description="Filter by audit action"),
@@ -29,16 +32,8 @@ def list_audit_events(
     execution_id: Optional[str] = Query(None, description="Filter by execution ID"),
     project_id: Optional[str] = Query(None, description="Filter by project ID"),
     limit: int = Query(50, ge=1, le=500),
-    db: Session = Depends(get_db)
+    jarvis: Jarvis = Depends(get_jarvis),
 ):
-    query = db.query(AuditEvent)
-    if action:
-        query = query.filter(AuditEvent.action == action)
-    if decision:
-        query = query.filter(AuditEvent.decision == decision)
-    if execution_id:
-        query = query.filter(AuditEvent.execution_id == execution_id)
-    if project_id:
-        query = query.filter(AuditEvent.project_id == project_id)
-
-    return query.order_by(AuditEvent.timestamp.desc()).limit(limit).all()
+    return jarvis.audit_events(
+        action=action, decision=decision, execution_id=execution_id, project_id=project_id, limit=limit
+    )

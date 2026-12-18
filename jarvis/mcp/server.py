@@ -1,25 +1,9 @@
 import sys
 import json
 import logging
-import os
+from datetime import datetime, timezone
 
-from jarvis.kernel.db import SessionLocal
-
-# Services
-from jarvis.engine.agents.agent_service import AgentService
-from jarvis.engine.workflows.workflow_service import WorkflowService
-from jarvis.engine.projects.project_service import ProjectService
-from jarvis.engine.jobs.job_manager import JobManager
-from jarvis.engine.jobs.queue_service import QueueService
-from jarvis.engine.memory.memory_manager import MemoryManager
-from jarvis.engine.conversations.conversation_service import ConversationService
-from jarvis.engine.jobs.scheduler_service import SchedulerService
-from jarvis.engine.settings.settings_service import SettingsService
-from jarvis.engine.jobs.worker_manager import WorkerManager
-
-# Runtimes
-from jarvis.engine.agents.executor import SimpleAgentExecutor
-from jarvis.engine.workflows.workflow_executor import StaticWorkflowExecutor
+from jarvis.engine.facade import Jarvis, NotFound
 
 # Schemas
 from jarvis.engine.schemas.job import JobCreate
@@ -30,11 +14,6 @@ from jarvis.engine.schemas.workflow import WorkflowCreate, WorkflowVersionCreate
 from jarvis.engine.schemas.conversation import ConversationCreate, MessageCreate
 from jarvis.engine.schemas.schedule import ScheduleCreate
 from jarvis.engine.schemas.setting import AppSettingCreate
-
-# Models (for direct queries)
-from jarvis.engine.models.security import AuditEvent
-from jarvis.engine.models.executions import Execution, ExecutionEvent
-from jarvis.engine.models.worker import WorkerProcess
 
 logging.basicConfig(level=logging.ERROR, stream=sys.stderr)
 
@@ -571,754 +550,681 @@ TOOLS_DEFINITIONS = [
 # ---------------------------------------------------------------------------
 
 def handle_tool_call(tool_name: str, arguments: dict) -> str:
-    db = SessionLocal()
+    """Run one MCP tool through the Jarvis facade and return its text result."""
     try:
-
-        # ── PLATFORM STATUS ─────────────────────────────────────────────────
-        if tool_name == "jarvis_get_system_status":
-            agent_svc   = AgentService(db)
-            wf_svc      = WorkflowService(db)
-            proj_svc    = ProjectService(db)
-            queue_svc   = QueueService(db)
-            job_mgr     = JobManager(db)
-            sched_svc   = SchedulerService(db)
-
-            pending_approvals = wf_svc.list_pending_approvals()
-            queue_status      = queue_svc.get_queue_status()
-            jobs              = job_mgr.list_jobs()
-            schedules         = sched_svc.list_schedules()
-
-            worker_mgr    = WorkerManager(db)
-            worker_summary = worker_mgr.get_worker_summary()
-
-            return json.dumps({
-                "status":               "ONLINE",
-                "agents":               len(agent_svc.list_agents()),
-                "workflows":            len(wf_svc.list_workflows()),
-                "projects":             len(proj_svc.list_projects()),
-                "active_schedules":     sum(1 for s in schedules if s.enabled),
-                "total_jobs":           len(jobs),
-                "pending_jobs":         sum(1 for j in jobs if j.status in ("PENDING", "QUEUED")),
-                "pending_hitl_approvals": len(pending_approvals),
-                "queue_status":         queue_status,
-                "workers": {
-                    "active":         worker_summary["active_count"],
-                    "pids":           worker_summary["pids"],
-                    "worker_ids":     worker_summary["worker_ids"],
-                    "crashed":        worker_summary["crashed_count"],
-                },
-            }, indent=2, default=str)
-
-        # ── AGENT MANAGEMENT ────────────────────────────────────────────────
-        elif tool_name == "jarvis_list_agents":
-            agent_svc = AgentService(db)
-            agents = agent_svc.list_agents()
-            return json.dumps([
-                {
-                    "id":                a.id,
-                    "name":              a.name,
-                    "role":              a.role,
-                    "purpose":           a.purpose,
-                    "status":            a.status,
-                    "active_version_id": a.active_version_id,
-                    "created_at":        str(a.created_at),
-                }
-                for a in agents
-            ], indent=2)
-
-        elif tool_name == "jarvis_get_agent":
-            agent_svc = AgentService(db)
-            agent = agent_svc.get_agent(arguments["agent_id"])
-            if not agent:
-                return f"Error: Agent '{arguments['agent_id']}' not found."
-            ver = agent_svc.get_active_version(agent)
-            result = {
-                "id":      agent.id,
-                "name":    agent.name,
-                "role":    agent.role,
-                "purpose": agent.purpose,
-                "status":  agent.status,
-                "active_version": {
-                    "id":             ver.id,
-                    "version":        ver.version,
-                    "model_provider": ver.model_provider,
-                    "model_name":     ver.model_name,
-                    "temperature":    ver.temperature,
-                    "system_prompt":  ver.system_prompt,
-                    "tool_policy":    ver.tool_policy,
-                    "memory_policy":  ver.memory_policy,
-                    "context_policy": ver.context_policy,
-                } if ver else None
-            }
-            return json.dumps(result, indent=2, default=str)
-
-        elif tool_name == "jarvis_create_agent":
-            agent_svc = AgentService(db)
-            ver_payload = AgentVersionCreate(
-                system_prompt  = arguments["system_prompt"],
-                model_provider = arguments.get("model_provider", "ollama"),
-                model_name     = arguments.get("model_name", "llama3.2"),
-                temperature    = arguments.get("temperature", 0.7),
-                tool_policy    = arguments.get("tool_policy", {"allowed": [], "denied": []}),
-                memory_policy  = arguments.get("memory_policy", {"read_scopes": ["global", "agent", "project"], "write": True}),
-                context_policy = arguments.get("context_policy", {"max_tokens": 4096}),
-            )
-            agent = agent_svc.create_agent(AgentCreate(
-                name    = arguments["name"],
-                role    = arguments["role"],
-                purpose = arguments.get("purpose"),
-                initial_version = ver_payload
-            ))
-            return json.dumps({
-                "id":                agent.id,
-                "name":              agent.name,
-                "role":              agent.role,
-                "active_version_id": agent.active_version_id,
-                "status":            agent.status,
-            }, indent=2)
-
-        elif tool_name == "jarvis_publish_agent_version":
-            agent_svc = AgentService(db)
-            agent = agent_svc.get_agent(arguments["agent_id"])
-            if not agent:
-                return f"Error: Agent '{arguments['agent_id']}' not found."
-            # Use current version as defaults if not specified
-            current = agent_svc.get_active_version(agent)
-            ver = agent_svc.publish_new_version(
-                agent_id = arguments["agent_id"],
-                ver_payload = AgentVersionCreate(
-                    system_prompt  = arguments["system_prompt"],
-                    model_provider = arguments.get("model_provider", current.model_provider if current else "ollama"),
-                    model_name     = arguments.get("model_name",     current.model_name     if current else "llama3.2"),
-                    temperature    = arguments.get("temperature",    current.temperature    if current else 0.7),
-                    tool_policy    = arguments.get("tool_policy",    current.tool_policy    if current else {}),
-                    memory_policy  = arguments.get("memory_policy",  current.memory_policy  if current else {}),
-                    context_policy = arguments.get("context_policy", current.context_policy if current else {}),
-                )
-            )
-            return json.dumps({
-                "agent_id":   arguments["agent_id"],
-                "version_id": ver.id,
-                "version":    ver.version,
-                "model":      f"{ver.model_provider}/{ver.model_name}",
-            }, indent=2)
-
-        # ── TASK EXECUTION ───────────────────────────────────────────────────
-        elif tool_name == "jarvis_submit_task":
-            agent_svc = AgentService(db)
-            agents = agent_svc.list_agents()
-            agent_id = arguments.get("agent_id") or (agents[0].id if agents else None)
-            if not agent_id:
-                return "Error: No agent found in system. Create one with jarvis_create_agent first."
-
-            executor = SimpleAgentExecutor(db)
-            exec_rec = executor.execute(
-                task       = arguments["task"],
-                agent_id   = agent_id,
-                project_id = arguments.get("project_id"),
-            )
-            return json.dumps({
-                "execution_id":    exec_rec.id,
-                "status":          exec_rec.status,
-                "output_data":     exec_rec.output_data,
-                "total_tokens":    exec_rec.total_tokens,
-                "execution_ms":    exec_rec.execution_time_ms,
-                "error_message":   exec_rec.error_message,
-            }, indent=2, default=str)
-
-        # ── EXECUTION INSPECTION ─────────────────────────────────────────────
-        elif tool_name == "jarvis_get_execution":
-            exec_rec = db.query(Execution).filter(Execution.id == arguments["execution_id"]).first()
-            if not exec_rec:
-                return f"Error: Execution '{arguments['execution_id']}' not found."
-            return json.dumps({
-                "id":              exec_rec.id,
-                "type":            exec_rec.type,
-                "status":          exec_rec.status,
-                "agent_id":        exec_rec.agent_id,
-                "project_id":      exec_rec.project_id,
-                "input_data":      exec_rec.input_data,
-                "output_data":     exec_rec.output_data,
-                "error_message":   exec_rec.error_message,
-                "input_tokens":    exec_rec.input_tokens,
-                "output_tokens":   exec_rec.output_tokens,
-                "total_tokens":    exec_rec.total_tokens,
-                "execution_ms":    exec_rec.execution_time_ms,
-                "started_at":      str(exec_rec.started_at),
-                "completed_at":    str(exec_rec.completed_at),
-            }, indent=2, default=str)
-
-        elif tool_name == "jarvis_list_executions":
-            limit  = arguments.get("limit", 20)
-            q = db.query(Execution)
-            if arguments.get("status"):
-                q = q.filter(Execution.status == arguments["status"])
-            if arguments.get("type"):
-                q = q.filter(Execution.type == arguments["type"])
-            execs = q.order_by(Execution.created_at.desc()).limit(limit).all()
-            return json.dumps([
-                {
-                    "id":           e.id,
-                    "type":         e.type,
-                    "status":       e.status,
-                    "agent_id":     e.agent_id,
-                    "project_id":   e.project_id,
-                    "total_tokens": e.total_tokens,
-                    "execution_ms": e.execution_time_ms,
-                    "created_at":   str(e.created_at),
-                }
-                for e in execs
-            ], indent=2)
-
-        elif tool_name == "jarvis_get_execution_events":
-            events = db.query(ExecutionEvent).filter(
-                ExecutionEvent.execution_id == arguments["execution_id"]
-            ).order_by(ExecutionEvent.timestamp.asc()).all()
-            return json.dumps([
-                {
-                    "event_type": e.event_type,
-                    "payload":    e.payload,
-                    "timestamp":  str(e.timestamp),
-                }
-                for e in events
-            ], indent=2, default=str)
-
-        # ── WORKFLOW MANAGEMENT ──────────────────────────────────────────────
-        elif tool_name == "jarvis_list_workflows":
-            wf_svc = WorkflowService(db)
-            workflows = wf_svc.list_workflows()
-            return json.dumps([
-                {
-                    "id":                w.id,
-                    "name":              w.name,
-                    "description":       w.description,
-                    "status":            w.status,
-                    "active_version_id": w.active_version_id,
-                }
-                for w in workflows
-            ], indent=2)
-
-        elif tool_name == "jarvis_get_workflow":
-            wf_svc = WorkflowService(db)
-            wf = wf_svc.get_workflow(arguments["workflow_id"])
-            if not wf:
-                return f"Error: Workflow '{arguments['workflow_id']}' not found."
-            ver = wf_svc.get_active_version(wf.id)
-            details = wf_svc.get_version_details(ver.id) if ver else {}
-            return json.dumps({
-                "id":          wf.id,
-                "name":        wf.name,
-                "description": wf.description,
-                "status":      wf.status,
-                "version":     ver.version if ver else None,
-                "nodes": [
-                    {"node_key": n.node_key, "node_type": n.node_type, "agent_id": n.agent_id}
-                    for n in details.get("nodes", [])
-                ],
-                "edges": [
-                    {"source": e.source_node_key, "target": e.target_node_key, "condition": e.condition_expression}
-                    for e in details.get("edges", [])
-                ],
-                "agent_bindings": [
-                    {"agent_id": b.agent_id, "role": b.role}
-                    for b in details.get("bindings", [])
-                ],
-            }, indent=2, default=str)
-
-        elif tool_name == "jarvis_create_workflow":
-            wf_svc = WorkflowService(db)
-
-            nodes = [
-                WorkflowNodeCreate(
-                    node_key       = n["node_key"],
-                    node_type      = n.get("node_type", "agent"),
-                    agent_id       = n.get("agent_id"),
-                    prompt_overlay = n.get("prompt_overlay"),
-                )
-                for n in arguments.get("nodes", [])
-            ]
-            edges = [
-                WorkflowEdgeCreate(
-                    source_node_key      = e["source_node_key"],
-                    target_node_key      = e["target_node_key"],
-                    condition_expression = e.get("condition_expression"),
-                )
-                for e in arguments.get("edges", [])
-            ]
-            bindings = [
-                WorkflowAgentBindingCreate(
-                    agent_id       = b["agent_id"],
-                    role           = b["role"],
-                    prompt_overlay = b.get("prompt_overlay"),
-                )
-                for b in arguments.get("agent_bindings", [])
-            ]
-
-            wf = wf_svc.create_workflow(WorkflowCreate(
-                name        = arguments["name"],
-                description = arguments.get("description"),
-                initial_version = WorkflowVersionCreate(
-                    nodes          = nodes,
-                    edges          = edges,
-                    agent_bindings = bindings,
-                )
-            ))
-            return json.dumps({
-                "id":                wf.id,
-                "name":              wf.name,
-                "status":            wf.status,
-                "active_version_id": wf.active_version_id,
-            }, indent=2)
-
-        elif tool_name == "jarvis_execute_workflow":
-            wf_executor = StaticWorkflowExecutor(db)
-            exec_rec = wf_executor.execute(
-                workflow_id = arguments["workflow_id"],
-                task        = arguments["task"],
-                project_id  = arguments.get("project_id"),
-            )
-            return json.dumps({
-                "execution_id": exec_rec.id,
-                "status":       exec_rec.status,
-                "output_data":  exec_rec.output_data,
-                "total_tokens": exec_rec.total_tokens,
-                "execution_ms": exec_rec.execution_time_ms,
-            }, indent=2, default=str)
-
-        # ── HITL APPROVALS ───────────────────────────────────────────────────
-        elif tool_name == "jarvis_list_pending_approvals":
-            wf_svc = WorkflowService(db)
-            pending = wf_svc.list_pending_approvals()
-            return json.dumps([
-                {
-                    "approval_id":    a.id,
-                    "execution_id":   a.execution_id,
-                    "node_key":       a.node_key,
-                    "request_type":   a.request_type,
-                    "tool_name":      a.tool_name,
-                    "tool_args":      a.tool_args,
-                    "created_at":     str(a.created_at),
-                }
-                for a in pending
-            ], indent=2)
-
-        elif tool_name == "jarvis_submit_approval_decision":
-            wf_executor = StaticWorkflowExecutor(db)
-            exec_rec = wf_executor.resume_execution(
-                execution_id = arguments["execution_id"],
-                approval_id  = arguments["approval_id"],
-                decision     = arguments["decision"],
-                feedback     = arguments.get("feedback"),
-            )
-            result = {
-                "execution_id": exec_rec.id,
-                "status":       exec_rec.status,
-                "output_data":  exec_rec.output_data,
-            }
-            if exec_rec.parent_execution_id:
-                parent = db.query(Execution).filter(Execution.id == exec_rec.parent_execution_id).first()
-                if parent:
-                    result["parent_execution"] = {"execution_id": parent.id, "status": parent.status}
-            return json.dumps(result, indent=2, default=str)
-
-        # ── PROJECT MANAGEMENT ───────────────────────────────────────────────
-        elif tool_name == "jarvis_list_projects":
-            proj_svc = ProjectService(db)
-            projects = proj_svc.list_projects()
-            return json.dumps([
-                {
-                    "id":          p.id,
-                    "name":        p.name,
-                    "objective":   p.objective,
-                    "repository":  p.repository,
-                    "status":      p.status,
-                    "task_count":  len(p.project_tasks or []),
-                    "doc_count":   len(p.project_documents or []),
-                }
-                for p in projects
-            ], indent=2)
-
-        elif tool_name == "jarvis_create_project":
-            proj_svc = ProjectService(db)
-            project = proj_svc.create_project(ProjectCreate(
-                name               = arguments["name"],
-                objective          = arguments.get("objective"),
-                description        = arguments.get("description"),
-                repository         = arguments.get("repository"),
-                structured_context = arguments.get("structured_context", {}),
-            ))
-            return json.dumps({
-                "id":        project.id,
-                "name":      project.name,
-                "objective": project.objective,
-                "status":    project.status,
-            }, indent=2)
-
-        elif tool_name == "jarvis_get_project":
-            proj_svc = ProjectService(db)
-            project = proj_svc.get_project(arguments["project_id"])
-            if not project:
-                return f"Error: Project '{arguments['project_id']}' not found."
-            convs = proj_svc.list_attached_conversations(project.id)
-            return json.dumps({
-                "id":                 project.id,
-                "name":               project.name,
-                "objective":          project.objective,
-                "description":        project.description,
-                "repository":         project.repository,
-                "status":             project.status,
-                "structured_context": project.structured_context,
-                "project_tasks":      project.project_tasks,
-                "project_documents":  project.project_documents,
-                "conversation_count": len(convs),
-            }, indent=2, default=str)
-
-        elif tool_name == "jarvis_add_project_task":
-            proj_svc = ProjectService(db)
-            task_item = {
-                "title":       arguments["title"],
-                "description": arguments.get("description", ""),
-                "status":      arguments.get("status", "pending"),
-                "priority":    arguments.get("priority", "medium"),
-            }
-            project = proj_svc.add_project_task(arguments["project_id"], task_item)
-            return json.dumps({
-                "project_id": project.id,
-                "task_count": len(project.project_tasks or []),
-                "added_task": task_item,
-            }, indent=2)
-
-        # ── CONVERSATION MANAGEMENT ──────────────────────────────────────────
-        elif tool_name == "jarvis_list_conversations":
-            from jarvis.engine.models.conversations import Conversation
-            limit = arguments.get("limit", 20)
-            q = db.query(Conversation)
-            if arguments.get("project_id"):
-                q = q.filter(Conversation.project_id == arguments["project_id"])
-            convs = q.order_by(Conversation.created_at.desc()).limit(limit).all()
-            return json.dumps([
-                {
-                    "id":         c.id,
-                    "title":      c.title,
-                    "project_id": c.project_id,
-                    "status":     c.status,
-                    "created_at": str(c.created_at),
-                }
-                for c in convs
-            ], indent=2)
-
-        elif tool_name == "jarvis_create_conversation":
-            conv_svc = ConversationService(db)
-            initial_msg = None
-            if arguments.get("initial_message"):
-                initial_msg = MessageCreate(role="user", content=arguments["initial_message"])
-            conv = conv_svc.create_conversation(ConversationCreate(
-                title           = arguments.get("title", "New Conversation"),
-                project_id      = arguments.get("project_id"),
-                initial_message = initial_msg,
-            ))
-            return json.dumps({
-                "id":         conv.id,
-                "title":      conv.title,
-                "project_id": conv.project_id,
-                "status":     conv.status,
-            }, indent=2)
-
-        elif tool_name == "jarvis_get_conversation_messages":
-            conv_svc = ConversationService(db)
-            limit = arguments.get("limit", 50)
-            messages = conv_svc.get_messages(arguments["conversation_id"], limit=limit)
-            return json.dumps([
-                {
-                    "id":         m.id,
-                    "role":       m.role,
-                    "content":    m.content,
-                    "created_at": str(m.created_at),
-                }
-                for m in messages
-            ], indent=2)
-
-        # ── SCHEDULER ────────────────────────────────────────────────────────
-        elif tool_name == "jarvis_list_schedules":
-            sched_svc = SchedulerService(db)
-            schedules = sched_svc.list_schedules()
-            return json.dumps([
-                {
-                    "id":                  s.id,
-                    "name":                s.name,
-                    "agent_id":            s.agent_id,
-                    "project_id":          s.project_id,
-                    "schedule_expression": s.schedule_expression,
-                    "enabled":             s.enabled,
-                    "next_run_at":         str(s.next_run_at),
-                    "last_run_at":         str(s.last_run_at),
-                    "task_input":          s.task_input,
-                }
-                for s in schedules
-            ], indent=2, default=str)
-
-        elif tool_name == "jarvis_create_schedule":
-            sched_svc = SchedulerService(db)
-            sched = sched_svc.create_schedule(ScheduleCreate(
-                name                = arguments["name"],
-                agent_id            = arguments["agent_id"],
-                project_id          = arguments.get("project_id"),
-                schedule_expression = arguments["schedule_expression"],
-                task_input          = arguments["task_input"],
-                enabled             = arguments.get("enabled", True),
-            ))
-            return json.dumps({
-                "id":                  sched.id,
-                "name":                sched.name,
-                "schedule_expression": sched.schedule_expression,
-                "next_run_at":         str(sched.next_run_at),
-                "enabled":             sched.enabled,
-            }, indent=2, default=str)
-
-        elif tool_name == "jarvis_evaluate_schedules":
-            sched_svc = SchedulerService(db)
-            triggered = sched_svc.evaluate_schedules()
-            return json.dumps({
-                "triggered_count": len(triggered),
-                "triggered":       triggered,
-            }, indent=2)
-
-        elif tool_name == "jarvis_get_schedule":
-            sched_svc = SchedulerService(db)
-            sched = sched_svc.get_schedule(arguments["schedule_id"])
-            if not sched:
-                return f"Error: Schedule '{arguments['schedule_id']}' not found."
-            return json.dumps({
-                "id":                  sched.id,
-                "name":                sched.name,
-                "agent_id":            sched.agent_id,
-                "project_id":          sched.project_id,
-                "schedule_expression": sched.schedule_expression,
-                "timezone":            sched.timezone,
-                "enabled":             sched.enabled,
-                "next_run_at":         str(sched.next_run_at),
-                "last_run_at":         str(sched.last_run_at),
-                "task_input":          sched.task_input,
-            }, indent=2, default=str)
-
-        # ── MEMORY ───────────────────────────────────────────────────────────
-        elif tool_name == "jarvis_query_memory":
-            mem_mgr = MemoryManager(db)
-            scopes  = arguments.get("scopes") or ["global", "agent", "project"]
-            results = mem_mgr.search_vector_stubs(query=arguments["query"], scopes=scopes)
-            return json.dumps(results, indent=2, default=str)
-
-        elif tool_name == "jarvis_propose_memory":
-            mem_mgr = MemoryManager(db)
-            cand = MemoryCandidateCreate(
-                scope      = arguments["scope"],
-                category   = arguments["category"],
-                key        = arguments["key"],
-                content    = arguments["content"],
-                importance = arguments.get("importance", 1.0),
-                target_id  = arguments.get("target_id"),
-            )
-            res = mem_mgr.save_memory_candidate(cand)
-            return json.dumps(res, indent=2, default=str)
-
-        elif tool_name == "jarvis_get_full_memory":
-            mem_mgr      = MemoryManager(db)
-            scope        = arguments["scope"]
-            target_id    = arguments.get("target_id")
-            min_imp      = arguments.get("min_importance", 0.0)
-            agent_id     = target_id if scope == "agent"   else None
-            project_id   = target_id if scope == "project" else None
-            results      = mem_mgr.get_memory_for_context(
-                scopes     = [scope],
-                agent_id   = agent_id,
-                project_id = project_id,
-                min_importance = min_imp,
-            )
-            return json.dumps({
-                "scope":   scope,
-                "records": results.get(scope, []),
-                "count":   len(results.get(scope, [])),
-            }, indent=2, default=str)
-
-        elif tool_name == "jarvis_apply_memory_decay":
-            mem_mgr      = MemoryManager(db)
-            decay_factor = arguments.get("decay_factor", 0.9)
-            updated      = mem_mgr.apply_memory_decay(decay_factor=decay_factor)
-            return json.dumps({
-                "decay_factor":    decay_factor,
-                "records_updated": updated,
-                "records_evicted": getattr(mem_mgr, "last_evicted_count", 0),
-            }, indent=2)
-
-        # ── JOBS & QUEUE ─────────────────────────────────────────────────────
-        elif tool_name == "jarvis_submit_background_job":
-            job_mgr = JobManager(db)
-            job = job_mgr.submit_job(JobCreate(
-                task        = arguments["task"],
-                agent_id    = arguments.get("agent_id"),
-                workflow_id = arguments.get("workflow_id"),
-                project_id  = arguments.get("project_id"),
-                priority    = arguments.get("priority", 0),
-            ))
-
-            # Auto-spawn a worker if none are currently alive
-            worker_mgr    = WorkerManager(db)
-            spawned       = worker_mgr.ensure_worker_running()
-            worker_spawned = spawned is not None
-
-            return json.dumps({
-                "job_id":           job.id,
-                "status":           job.status,
-                "queue_message_id": job.queue_message_id,
-                "worker_spawned":   worker_spawned,
-                "worker_pid":       spawned.pid if spawned else None,
-            }, indent=2)
-
-        elif tool_name == "jarvis_list_jobs":
-            job_mgr = JobManager(db)
-            limit   = arguments.get("limit", 20)
-            jobs    = job_mgr.list_jobs()
-            if arguments.get("status"):
-                jobs = [j for j in jobs if j.status == arguments["status"]]
-            jobs = jobs[:limit]
-            return json.dumps([
-                {
-                    "id":         j.id,
-                    "job_type":   j.job_type,
-                    "status":     j.status,
-                    "priority":   j.priority,
-                    "attempts":   j.attempts,
-                    "created_at": str(j.created_at),
-                }
-                for j in jobs
-            ], indent=2)
-
-        elif tool_name == "jarvis_get_job":
-            job_mgr  = JobManager(db)
-            job      = job_mgr.get_job(arguments["job_id"])
-            if not job:
-                return f"Error: Job '{arguments['job_id']}' not found."
-            attempts = job_mgr.get_job_attempts(job.id)
-            return json.dumps({
-                "id":           job.id,
-                "job_type":     job.job_type,
-                "status":       job.status,
-                "priority":     job.priority,
-                "attempts":     job.attempts,
-                "max_attempts": job.max_attempts,
-                "error":        job.error if hasattr(job, "error") else None,
-                "metadata":     job.metadata_info,
-                "created_at":   str(job.created_at),
-                "completed_at": str(job.completed_at) if job.completed_at else None,
-                "attempt_history": [
-                    {
-                        "attempt_number":     a.attempt_number,
-                        "status":             a.status,
-                        "latency_ms":         a.execution_latency_ms,
-                        "error_message":      a.error_message,
-                    }
-                    for a in attempts
-                ],
-            }, indent=2, default=str)
-
-        elif tool_name == "jarvis_cancel_job":
-            job_mgr = JobManager(db)
-            job     = job_mgr.cancel_job(arguments["job_id"])
-            return json.dumps({
-                "job_id": job.id,
-                "status": job.status,
-            }, indent=2)
-
-        # ── SETTINGS ─────────────────────────────────────────────────────────
-        elif tool_name == "jarvis_list_settings":
-            settings_svc = SettingsService(db)
-            items        = settings_svc.list_settings(category=arguments.get("category"))
-            return json.dumps([
-                {
-                    "key":         s.key,
-                    "value":       s.value if not s.is_secret else "***",
-                    "category":    s.category,
-                    "data_type":   s.data_type,
-                    "description": s.description,
-                }
-                for s in items
-            ], indent=2)
-
-        elif tool_name == "jarvis_set_setting":
-            settings_svc = SettingsService(db)
-            setting      = settings_svc.set_setting(AppSettingCreate(
-                key         = arguments["key"],
-                value       = arguments["value"],
-                category    = arguments.get("category", "general"),
-                data_type   = arguments.get("data_type", "string"),
-                description = arguments.get("description"),
-            ))
-            return json.dumps({
-                "id":       setting.id,
-                "key":      setting.key,
-                "value":    setting.value,
-                "category": setting.category,
-            }, indent=2)
-
-        # ── SECURITY & AUDIT ─────────────────────────────────────────────────
-        elif tool_name == "jarvis_query_audit_logs":
-            limit = arguments.get("limit", 20)
-            q     = db.query(AuditEvent)
-            if arguments.get("decision"):
-                q = q.filter(AuditEvent.decision == arguments["decision"])
-            if arguments.get("agent_id"):
-                q = q.filter(AuditEvent.agent_id == arguments["agent_id"])
-            if arguments.get("tool_name"):
-                q = q.filter(AuditEvent.tool_name == arguments["tool_name"])
-            events = q.order_by(AuditEvent.timestamp.desc()).limit(limit).all()
-            return json.dumps([
-                {
-                    "id":        e.id,
-                    "actor":     e.actor,
-                    "action":    e.action,
-                    "tool_name": e.tool_name,
-                    "agent_id":  e.agent_id,
-                    "decision":  e.decision,
-                    "timestamp": str(e.timestamp),
-                }
-                for e in events
-            ], indent=2)
-
-        # ── WORKERS ──────────────────────────────────────────────────────────
-        elif tool_name == "jarvis_list_workers":
-            from datetime import datetime, timezone
-            now      = datetime.now(timezone.utc)
-            workers  = db.query(WorkerProcess).order_by(WorkerProcess.started_at.desc()).all()
-            result   = []
-            for w in workers:
-                hb_age = None
-                if w.last_heartbeat:
-                    diff   = now - w.last_heartbeat
-                    hb_age = round(diff.total_seconds(), 1)
-                uptime = None
-                if w.started_at:
-                    diff   = now - w.started_at
-                    uptime = round(diff.total_seconds(), 1)
-                result.append({
-                    "id":             w.id,
-                    "worker_id":      w.worker_id,
-                    "pid":            w.pid,
-                    "hostname":       w.hostname,
-                    "status":         w.status,
-                    "heartbeat_age_s": hb_age,
-                    "uptime_s":       uptime,
-                    "started_at":     str(w.started_at),
-                    "stopped_at":     str(w.stopped_at) if w.stopped_at else None,
-                })
-            return json.dumps(result, indent=2, default=str)
-
-        else:
-            return f"Error: Unknown tool '{tool_name}'."
-
+        with Jarvis.open() as jarvis:
+            return _dispatch(jarvis, tool_name, arguments)
+    except NotFound as exc:
+        return f"Error: {exc}"
     except Exception as e:
         return f"Error executing tool '{tool_name}': {str(e)}"
-    finally:
-        db.close()
+
+
+def _dispatch(jarvis: Jarvis, tool_name: str, arguments: dict) -> str:
+
+    # ── PLATFORM STATUS ─────────────────────────────────────────────────
+    if tool_name == "jarvis_get_system_status":
+        status         = jarvis.status()
+        worker_summary = status["workers"]
+
+        return json.dumps({
+            "status":               "ONLINE",
+            "agents":               status["agents"],
+            "workflows":            status["workflows"],
+            "projects":             status["projects"],
+            "active_schedules":     status["active_schedules"],
+            "total_jobs":           status["total_jobs"],
+            "pending_jobs":         status["pending_jobs"],
+            "pending_hitl_approvals": status["pending_approvals"],
+            "queue_status":         status["queue"],
+            "workers": {
+                "active":         worker_summary["active_count"],
+                "pids":           worker_summary["pids"],
+                "worker_ids":     worker_summary["worker_ids"],
+                "crashed":        worker_summary["crashed_count"],
+            },
+        }, indent=2, default=str)
+
+    # ── AGENT MANAGEMENT ────────────────────────────────────────────────
+    elif tool_name == "jarvis_list_agents":
+        agents = jarvis.list_agents()
+        return json.dumps([
+            {
+                "id":                a.id,
+                "name":              a.name,
+                "role":              a.role,
+                "purpose":           a.purpose,
+                "status":            a.status,
+                "active_version_id": a.active_version_id,
+                "created_at":        str(a.created_at),
+            }
+            for a in agents
+        ], indent=2)
+
+    elif tool_name == "jarvis_get_agent":
+        agent = jarvis.get_agent(arguments["agent_id"])
+        ver = jarvis.active_agent_version(agent)
+        result = {
+            "id":      agent.id,
+            "name":    agent.name,
+            "role":    agent.role,
+            "purpose": agent.purpose,
+            "status":  agent.status,
+            "active_version": {
+                "id":             ver.id,
+                "version":        ver.version,
+                "model_provider": ver.model_provider,
+                "model_name":     ver.model_name,
+                "temperature":    ver.temperature,
+                "system_prompt":  ver.system_prompt,
+                "tool_policy":    ver.tool_policy,
+                "memory_policy":  ver.memory_policy,
+                "context_policy": ver.context_policy,
+            } if ver else None
+        }
+        return json.dumps(result, indent=2, default=str)
+
+    elif tool_name == "jarvis_create_agent":
+        ver_payload = AgentVersionCreate(
+            system_prompt  = arguments["system_prompt"],
+            model_provider = arguments.get("model_provider", "ollama"),
+            model_name     = arguments.get("model_name", "llama3.2"),
+            temperature    = arguments.get("temperature", 0.7),
+            tool_policy    = arguments.get("tool_policy", {"allowed": [], "denied": []}),
+            memory_policy  = arguments.get("memory_policy", {"read_scopes": ["global", "agent", "project"], "write": True}),
+            context_policy = arguments.get("context_policy", {"max_tokens": 4096}),
+        )
+        agent = jarvis.create_agent(AgentCreate(
+            name    = arguments["name"],
+            role    = arguments["role"],
+            purpose = arguments.get("purpose"),
+            initial_version = ver_payload
+        ))
+        return json.dumps({
+            "id":                agent.id,
+            "name":              agent.name,
+            "role":              agent.role,
+            "active_version_id": agent.active_version_id,
+            "status":            agent.status,
+        }, indent=2)
+
+    elif tool_name == "jarvis_publish_agent_version":
+        agent = jarvis.get_agent(arguments["agent_id"])
+        # Use current version as defaults if not specified
+        current = jarvis.active_agent_version(agent)
+        ver = jarvis.publish_agent_version(
+            agent_id = arguments["agent_id"],
+            payload = AgentVersionCreate(
+                system_prompt  = arguments["system_prompt"],
+                model_provider = arguments.get("model_provider", current.model_provider if current else "ollama"),
+                model_name     = arguments.get("model_name",     current.model_name     if current else "llama3.2"),
+                temperature    = arguments.get("temperature",    current.temperature    if current else 0.7),
+                tool_policy    = arguments.get("tool_policy",    current.tool_policy    if current else {}),
+                memory_policy  = arguments.get("memory_policy",  current.memory_policy  if current else {}),
+                context_policy = arguments.get("context_policy", current.context_policy if current else {}),
+            )
+        )
+        return json.dumps({
+            "agent_id":   arguments["agent_id"],
+            "version_id": ver.id,
+            "version":    ver.version,
+            "model":      f"{ver.model_provider}/{ver.model_name}",
+        }, indent=2)
+
+    # ── TASK EXECUTION ───────────────────────────────────────────────────
+    elif tool_name == "jarvis_submit_task":
+        agent_id = arguments.get("agent_id")
+        if not agent_id and not jarvis.list_agents():
+            return "Error: No agent found in system. Create one with jarvis_create_agent first."
+
+        exec_rec = jarvis.run_task(
+            task       = arguments["task"],
+            agent_id   = agent_id,
+            project_id = arguments.get("project_id"),
+        )
+        return json.dumps({
+            "execution_id":    exec_rec.id,
+            "status":          exec_rec.status,
+            "output_data":     exec_rec.output_data,
+            "total_tokens":    exec_rec.total_tokens,
+            "execution_ms":    exec_rec.execution_time_ms,
+            "error_message":   exec_rec.error_message,
+        }, indent=2, default=str)
+
+    # ── EXECUTION INSPECTION ─────────────────────────────────────────────
+    elif tool_name == "jarvis_get_execution":
+        exec_rec = jarvis.get_execution(arguments["execution_id"])
+        return json.dumps({
+            "id":              exec_rec.id,
+            "type":            exec_rec.type,
+            "status":          exec_rec.status,
+            "agent_id":        exec_rec.agent_id,
+            "project_id":      exec_rec.project_id,
+            "input_data":      exec_rec.input_data,
+            "output_data":     exec_rec.output_data,
+            "error_message":   exec_rec.error_message,
+            "input_tokens":    exec_rec.input_tokens,
+            "output_tokens":   exec_rec.output_tokens,
+            "total_tokens":    exec_rec.total_tokens,
+            "execution_ms":    exec_rec.execution_time_ms,
+            "started_at":      str(exec_rec.started_at),
+            "completed_at":    str(exec_rec.completed_at),
+        }, indent=2, default=str)
+
+    elif tool_name == "jarvis_list_executions":
+        limit  = arguments.get("limit", 20)
+        execs = jarvis.list_executions(status=arguments.get("status"), type=arguments.get("type"), limit=limit)
+        return json.dumps([
+            {
+                "id":           e.id,
+                "type":         e.type,
+                "status":       e.status,
+                "agent_id":     e.agent_id,
+                "project_id":   e.project_id,
+                "total_tokens": e.total_tokens,
+                "execution_ms": e.execution_time_ms,
+                "created_at":   str(e.created_at),
+            }
+            for e in execs
+        ], indent=2)
+
+    elif tool_name == "jarvis_get_execution_events":
+        events = jarvis.execution_events(arguments["execution_id"])
+        return json.dumps([
+            {
+                "event_type": e.event_type,
+                "payload":    e.payload,
+                "timestamp":  str(e.timestamp),
+            }
+            for e in events
+        ], indent=2, default=str)
+
+    # ── WORKFLOW MANAGEMENT ──────────────────────────────────────────────
+    elif tool_name == "jarvis_list_workflows":
+        workflows = jarvis.list_workflows()
+        return json.dumps([
+            {
+                "id":                w.id,
+                "name":              w.name,
+                "description":       w.description,
+                "status":            w.status,
+                "active_version_id": w.active_version_id,
+            }
+            for w in workflows
+        ], indent=2)
+
+    elif tool_name == "jarvis_get_workflow":
+        wf, ver, details = jarvis.workflow_graph(arguments["workflow_id"])
+        return json.dumps({
+            "id":          wf.id,
+            "name":        wf.name,
+            "description": wf.description,
+            "status":      wf.status,
+            "version":     ver.version if ver else None,
+            "nodes": [
+                {"node_key": n.node_key, "node_type": n.node_type, "agent_id": n.agent_id}
+                for n in details.get("nodes", [])
+            ],
+            "edges": [
+                {"source": e.source_node_key, "target": e.target_node_key, "condition": e.condition_expression}
+                for e in details.get("edges", [])
+            ],
+            "agent_bindings": [
+                {"agent_id": b.agent_id, "role": b.role}
+                for b in details.get("bindings", [])
+            ],
+        }, indent=2, default=str)
+
+    elif tool_name == "jarvis_create_workflow":
+        nodes = [
+            WorkflowNodeCreate(
+                node_key       = n["node_key"],
+                node_type      = n.get("node_type", "agent"),
+                agent_id       = n.get("agent_id"),
+                prompt_overlay = n.get("prompt_overlay"),
+            )
+            for n in arguments.get("nodes", [])
+        ]
+        edges = [
+            WorkflowEdgeCreate(
+                source_node_key      = e["source_node_key"],
+                target_node_key      = e["target_node_key"],
+                condition_expression = e.get("condition_expression"),
+            )
+            for e in arguments.get("edges", [])
+        ]
+        bindings = [
+            WorkflowAgentBindingCreate(
+                agent_id       = b["agent_id"],
+                role           = b["role"],
+                prompt_overlay = b.get("prompt_overlay"),
+            )
+            for b in arguments.get("agent_bindings", [])
+        ]
+
+        wf = jarvis.create_workflow(WorkflowCreate(
+            name        = arguments["name"],
+            description = arguments.get("description"),
+            initial_version = WorkflowVersionCreate(
+                nodes          = nodes,
+                edges          = edges,
+                agent_bindings = bindings,
+            )
+        ))
+        return json.dumps({
+            "id":                wf.id,
+            "name":              wf.name,
+            "status":            wf.status,
+            "active_version_id": wf.active_version_id,
+        }, indent=2)
+
+    elif tool_name == "jarvis_execute_workflow":
+        exec_rec = jarvis.run_workflow(
+            workflow_id = arguments["workflow_id"],
+            task        = arguments["task"],
+            project_id  = arguments.get("project_id"),
+        )
+        return json.dumps({
+            "execution_id": exec_rec.id,
+            "status":       exec_rec.status,
+            "output_data":  exec_rec.output_data,
+            "total_tokens": exec_rec.total_tokens,
+            "execution_ms": exec_rec.execution_time_ms,
+        }, indent=2, default=str)
+
+    # ── HITL APPROVALS ───────────────────────────────────────────────────
+    elif tool_name == "jarvis_list_pending_approvals":
+        pending = jarvis.pending_approvals()
+        return json.dumps([
+            {
+                "approval_id":    a.id,
+                "execution_id":   a.execution_id,
+                "node_key":       a.node_key,
+                "request_type":   a.request_type,
+                "tool_name":      a.tool_name,
+                "tool_args":      a.tool_args,
+                "created_at":     str(a.created_at),
+            }
+            for a in pending
+        ], indent=2)
+
+    elif tool_name == "jarvis_submit_approval_decision":
+        exec_rec = jarvis.decide_approval(
+            execution_id = arguments["execution_id"],
+            approval_id  = arguments["approval_id"],
+            decision     = arguments["decision"],
+            feedback     = arguments.get("feedback"),
+        )
+        result = {
+            "execution_id": exec_rec.id,
+            "status":       exec_rec.status,
+            "output_data":  exec_rec.output_data,
+        }
+        if exec_rec.parent_execution_id:
+            try:
+                parent = jarvis.get_execution(exec_rec.parent_execution_id)
+            except NotFound:
+                parent = None
+            if parent:
+                result["parent_execution"] = {"execution_id": parent.id, "status": parent.status}
+        return json.dumps(result, indent=2, default=str)
+
+    # ── PROJECT MANAGEMENT ───────────────────────────────────────────────
+    elif tool_name == "jarvis_list_projects":
+        projects = jarvis.list_projects()
+        return json.dumps([
+            {
+                "id":          p.id,
+                "name":        p.name,
+                "objective":   p.objective,
+                "repository":  p.repository,
+                "status":      p.status,
+                "task_count":  len(p.project_tasks or []),
+                "doc_count":   len(p.project_documents or []),
+            }
+            for p in projects
+        ], indent=2)
+
+    elif tool_name == "jarvis_create_project":
+        project = jarvis.create_project(ProjectCreate(
+            name               = arguments["name"],
+            objective          = arguments.get("objective"),
+            description        = arguments.get("description"),
+            repository         = arguments.get("repository"),
+            structured_context = arguments.get("structured_context", {}),
+        ))
+        return json.dumps({
+            "id":        project.id,
+            "name":      project.name,
+            "objective": project.objective,
+            "status":    project.status,
+        }, indent=2)
+
+    elif tool_name == "jarvis_get_project":
+        project = jarvis.get_project(arguments["project_id"])
+        convs = jarvis.project_conversations(project.id)
+        return json.dumps({
+            "id":                 project.id,
+            "name":               project.name,
+            "objective":          project.objective,
+            "description":        project.description,
+            "repository":         project.repository,
+            "status":             project.status,
+            "structured_context": project.structured_context,
+            "project_tasks":      project.project_tasks,
+            "project_documents":  project.project_documents,
+            "conversation_count": len(convs),
+        }, indent=2, default=str)
+
+    elif tool_name == "jarvis_add_project_task":
+        task_item = {
+            "title":       arguments["title"],
+            "description": arguments.get("description", ""),
+            "status":      arguments.get("status", "pending"),
+            "priority":    arguments.get("priority", "medium"),
+        }
+        project = jarvis.add_project_task(arguments["project_id"], task_item)
+        return json.dumps({
+            "project_id": project.id,
+            "task_count": len(project.project_tasks or []),
+            "added_task": task_item,
+        }, indent=2)
+
+    # ── CONVERSATION MANAGEMENT ──────────────────────────────────────────
+    elif tool_name == "jarvis_list_conversations":
+        limit = arguments.get("limit", 20)
+        convs = jarvis.list_conversations(project_id=arguments.get("project_id"), limit=limit)
+        return json.dumps([
+            {
+                "id":         c.id,
+                "title":      c.title,
+                "project_id": c.project_id,
+                "status":     c.status,
+                "created_at": str(c.created_at),
+            }
+            for c in convs
+        ], indent=2)
+
+    elif tool_name == "jarvis_create_conversation":
+        initial_msg = None
+        if arguments.get("initial_message"):
+            initial_msg = MessageCreate(role="user", content=arguments["initial_message"])
+        conv = jarvis.create_conversation(ConversationCreate(
+            title           = arguments.get("title", "New Conversation"),
+            project_id      = arguments.get("project_id"),
+            initial_message = initial_msg,
+        ))
+        return json.dumps({
+            "id":         conv.id,
+            "title":      conv.title,
+            "project_id": conv.project_id,
+            "status":     conv.status,
+        }, indent=2)
+
+    elif tool_name == "jarvis_get_conversation_messages":
+        limit = arguments.get("limit", 50)
+        messages = jarvis.conversation_messages(arguments["conversation_id"], limit=limit)
+        return json.dumps([
+            {
+                "id":         m.id,
+                "role":       m.role,
+                "content":    m.content,
+                "created_at": str(m.created_at),
+            }
+            for m in messages
+        ], indent=2)
+
+    # ── SCHEDULER ────────────────────────────────────────────────────────
+    elif tool_name == "jarvis_list_schedules":
+        schedules = jarvis.list_schedules()
+        return json.dumps([
+            {
+                "id":                  s.id,
+                "name":                s.name,
+                "agent_id":            s.agent_id,
+                "project_id":          s.project_id,
+                "schedule_expression": s.schedule_expression,
+                "enabled":             s.enabled,
+                "next_run_at":         str(s.next_run_at),
+                "last_run_at":         str(s.last_run_at),
+                "task_input":          s.task_input,
+            }
+            for s in schedules
+        ], indent=2, default=str)
+
+    elif tool_name == "jarvis_create_schedule":
+        sched = jarvis.create_schedule(ScheduleCreate(
+            name                = arguments["name"],
+            agent_id            = arguments["agent_id"],
+            project_id          = arguments.get("project_id"),
+            schedule_expression = arguments["schedule_expression"],
+            task_input          = arguments["task_input"],
+            enabled             = arguments.get("enabled", True),
+        ))
+        return json.dumps({
+            "id":                  sched.id,
+            "name":                sched.name,
+            "schedule_expression": sched.schedule_expression,
+            "next_run_at":         str(sched.next_run_at),
+            "enabled":             sched.enabled,
+        }, indent=2, default=str)
+
+    elif tool_name == "jarvis_evaluate_schedules":
+        triggered = jarvis.evaluate_schedules()
+        return json.dumps({
+            "triggered_count": len(triggered),
+            "triggered":       triggered,
+        }, indent=2)
+
+    elif tool_name == "jarvis_get_schedule":
+        sched = jarvis.get_schedule(arguments["schedule_id"])
+        return json.dumps({
+            "id":                  sched.id,
+            "name":                sched.name,
+            "agent_id":            sched.agent_id,
+            "project_id":          sched.project_id,
+            "schedule_expression": sched.schedule_expression,
+            "timezone":            sched.timezone,
+            "enabled":             sched.enabled,
+            "next_run_at":         str(sched.next_run_at),
+            "last_run_at":         str(sched.last_run_at),
+            "task_input":          sched.task_input,
+        }, indent=2, default=str)
+
+    # ── MEMORY ───────────────────────────────────────────────────────────
+    elif tool_name == "jarvis_query_memory":
+        scopes  = arguments.get("scopes") or ["global", "agent", "project"]
+        results = jarvis.search_memory(query=arguments["query"], scopes=scopes)
+        return json.dumps(results, indent=2, default=str)
+
+    elif tool_name == "jarvis_propose_memory":
+        cand = MemoryCandidateCreate(
+            scope      = arguments["scope"],
+            category   = arguments["category"],
+            key        = arguments["key"],
+            content    = arguments["content"],
+            importance = arguments.get("importance", 1.0),
+            target_id  = arguments.get("target_id"),
+        )
+        res = jarvis.propose_memory(cand)
+        return json.dumps(res, indent=2, default=str)
+
+    elif tool_name == "jarvis_get_full_memory":
+        scope        = arguments["scope"]
+        target_id    = arguments.get("target_id")
+        min_imp      = arguments.get("min_importance", 0.0)
+        agent_id     = target_id if scope == "agent"   else None
+        project_id   = target_id if scope == "project" else None
+        results      = jarvis.memory_context(
+            scopes     = [scope],
+            agent_id   = agent_id,
+            project_id = project_id,
+            min_importance = min_imp,
+        )
+        return json.dumps({
+            "scope":   scope,
+            "records": results.get(scope, []),
+            "count":   len(results.get(scope, [])),
+        }, indent=2, default=str)
+
+    elif tool_name == "jarvis_apply_memory_decay":
+        decay_factor     = arguments.get("decay_factor", 0.9)
+        updated, evicted = jarvis.decay_memory(decay_factor=decay_factor)
+        return json.dumps({
+            "decay_factor":    decay_factor,
+            "records_updated": updated,
+            "records_evicted": evicted,
+        }, indent=2)
+
+    # ── JOBS & QUEUE ─────────────────────────────────────────────────────
+    elif tool_name == "jarvis_submit_background_job":
+        job = jarvis.submit_job(JobCreate(
+            task        = arguments["task"],
+            agent_id    = arguments.get("agent_id"),
+            workflow_id = arguments.get("workflow_id"),
+            project_id  = arguments.get("project_id"),
+            priority    = arguments.get("priority", 0),
+        ))
+
+        # Auto-spawn a worker if none are currently alive
+        spawned       = jarvis.ensure_worker()
+        worker_spawned = spawned is not None
+
+        return json.dumps({
+            "job_id":           job.id,
+            "status":           job.status,
+            "queue_message_id": job.queue_message_id,
+            "worker_spawned":   worker_spawned,
+            "worker_pid":       spawned.pid if spawned else None,
+        }, indent=2)
+
+    elif tool_name == "jarvis_list_jobs":
+        limit   = arguments.get("limit", 20)
+        jobs    = jarvis.list_jobs(status=arguments.get("status"))[:limit]
+        return json.dumps([
+            {
+                "id":         j.id,
+                "job_type":   j.job_type,
+                "status":     j.status,
+                "priority":   j.priority,
+                "attempts":   j.attempts,
+                "created_at": str(j.created_at),
+            }
+            for j in jobs
+        ], indent=2)
+
+    elif tool_name == "jarvis_get_job":
+        job      = jarvis.get_job(arguments["job_id"])
+        attempts = jarvis.job_attempts(job.id)
+        return json.dumps({
+            "id":           job.id,
+            "job_type":     job.job_type,
+            "status":       job.status,
+            "priority":     job.priority,
+            "attempts":     job.attempts,
+            "max_attempts": job.max_attempts,
+            "error":        job.error if hasattr(job, "error") else None,
+            "metadata":     job.metadata_info,
+            "created_at":   str(job.created_at),
+            "completed_at": str(job.completed_at) if job.completed_at else None,
+            "attempt_history": [
+                {
+                    "attempt_number":     a.attempt_number,
+                    "status":             a.status,
+                    "latency_ms":         a.execution_latency_ms,
+                    "error_message":      a.error_message,
+                }
+                for a in attempts
+            ],
+        }, indent=2, default=str)
+
+    elif tool_name == "jarvis_cancel_job":
+        job     = jarvis.cancel_job(arguments["job_id"])
+        return json.dumps({
+            "job_id": job.id,
+            "status": job.status,
+        }, indent=2)
+
+    # ── SETTINGS ─────────────────────────────────────────────────────────
+    elif tool_name == "jarvis_list_settings":
+        items        = jarvis.list_settings(category=arguments.get("category"))
+        return json.dumps([
+            {
+                "key":         s.key,
+                "value":       s.value if not s.is_secret else "***",
+                "category":    s.category,
+                "data_type":   s.data_type,
+                "description": s.description,
+            }
+            for s in items
+        ], indent=2)
+
+    elif tool_name == "jarvis_set_setting":
+        setting      = jarvis.set_setting(AppSettingCreate(
+            key         = arguments["key"],
+            value       = arguments["value"],
+            category    = arguments.get("category", "general"),
+            data_type   = arguments.get("data_type", "string"),
+            description = arguments.get("description"),
+        ))
+        return json.dumps({
+            "id":       setting.id,
+            "key":      setting.key,
+            "value":    setting.value,
+            "category": setting.category,
+        }, indent=2)
+
+    # ── SECURITY & AUDIT ─────────────────────────────────────────────────
+    elif tool_name == "jarvis_query_audit_logs":
+        limit = arguments.get("limit", 20)
+        events = jarvis.audit_events(
+            decision  = arguments.get("decision"),
+            agent_id  = arguments.get("agent_id"),
+            tool_name = arguments.get("tool_name"),
+            limit     = limit,
+        )
+        return json.dumps([
+            {
+                "id":        e.id,
+                "actor":     e.actor,
+                "action":    e.action,
+                "tool_name": e.tool_name,
+                "agent_id":  e.agent_id,
+                "decision":  e.decision,
+                "timestamp": str(e.timestamp),
+            }
+            for e in events
+        ], indent=2)
+
+    # ── WORKERS ──────────────────────────────────────────────────────────
+    elif tool_name == "jarvis_list_workers":
+        now      = datetime.now(timezone.utc)
+        workers  = jarvis.list_workers()
+        result   = []
+        for w in workers:
+            hb_age = None
+            if w.last_heartbeat:
+                diff   = now - w.last_heartbeat
+                hb_age = round(diff.total_seconds(), 1)
+            uptime = None
+            if w.started_at:
+                diff   = now - w.started_at
+                uptime = round(diff.total_seconds(), 1)
+            result.append({
+                "id":             w.id,
+                "worker_id":      w.worker_id,
+                "pid":            w.pid,
+                "hostname":       w.hostname,
+                "status":         w.status,
+                "heartbeat_age_s": hb_age,
+                "uptime_s":       uptime,
+                "started_at":     str(w.started_at),
+                "stopped_at":     str(w.stopped_at) if w.stopped_at else None,
+            })
+        return json.dumps(result, indent=2, default=str)
+
+    else:
+        return f"Error: Unknown tool '{tool_name}'."
 
 
 # ---------------------------------------------------------------------------

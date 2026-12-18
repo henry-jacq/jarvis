@@ -80,6 +80,9 @@ class EventBus:
         """Tie the bus to the event loop that runs it, so other threads can publish."""
         self._loop = loop or asyncio.get_running_loop()
 
+    def detach_loop(self) -> None:
+        self._loop = None
+
     def emit_threadsafe(self, event: Event) -> bool:
         """Publish from any thread (the engine runs in worker threads). False if no loop is attached."""
         loop = self._loop

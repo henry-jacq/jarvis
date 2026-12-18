@@ -56,3 +56,6 @@ __all__ = [
     "AuditEvent",
     "WorkerProcess",
 ]
+
+# Publish domain events after every commit, in every process that uses the models.
+import jarvis.engine.domain_events  # noqa: E402,F401

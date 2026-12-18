@@ -1,12 +1,15 @@
 import threading
 import time
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 
 from jarvis.kernel.config import settings
 from jarvis.kernel.db import SessionLocal
+from jarvis.engine import domain_events
 from jarvis.engine.bootstrap import prepare_database
+from jarvis.engine.facade import NotFound
 from jarvis.service.api.v1.router import api_v1_router
 from jarvis.engine.tools.tool_registry import ToolRegistry
 from jarvis.engine.jobs.scheduler_service import SchedulerService
@@ -53,6 +56,9 @@ async def lifespan(app: FastAPI):
     
     # 1. Bring the database schema up to date (Alembic; adopts pre-migration databases)
     prepare_database()
+
+    # Domain events from request and worker threads are delivered on this loop.
+    domain_events.bus.attach_loop()
     
     # 2. Register builtin safe tools into DB registry
     db = SessionLocal()
@@ -73,6 +79,7 @@ async def lifespan(app: FastAPI):
     yield
 
     running_flag = False
+    domain_events.bus.detach_loop()
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -80,6 +87,11 @@ app = FastAPI(
     description="Jarvis: Secure, Context-Aware Agent Runtime & Orchestration Platform",
     lifespan=lifespan
 )
+
+@app.exception_handler(NotFound)
+async def not_found(_request: Request, exc: NotFound) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
 
 @app.get("/")
 def root():

@@ -1,32 +1,29 @@
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from jarvis.kernel.db import get_db
-from jarvis.engine.jobs.scheduler_service import SchedulerService
+
+from fastapi import APIRouter, Depends
+
+from jarvis.engine.facade import Jarvis
 from jarvis.engine.schemas.schedule import ScheduleCreate, ScheduleResponse
+from jarvis.service.deps import get_jarvis
 
 router = APIRouter(prefix="/schedules", tags=["Schedules"])
 
+
 @router.post("", response_model=ScheduleResponse)
-def create_schedule(payload: ScheduleCreate, db: Session = Depends(get_db)):
-    service = SchedulerService(db)
-    return service.create_schedule(payload)
+def create_schedule(payload: ScheduleCreate, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.create_schedule(payload)
+
 
 @router.get("", response_model=List[ScheduleResponse])
-def list_schedules(db: Session = Depends(get_db)):
-    service = SchedulerService(db)
-    return service.list_schedules()
+def list_schedules(jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.list_schedules()
+
 
 @router.get("/{schedule_id}", response_model=ScheduleResponse)
-def get_schedule(schedule_id: str, db: Session = Depends(get_db)):
-    service = SchedulerService(db)
-    sched = service.get_schedule(schedule_id)
-    if not sched:
-        raise HTTPException(status_code=404, detail="Schedule not found.")
-    return sched
+def get_schedule(schedule_id: str, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.get_schedule(schedule_id)
+
 
 @router.post("/evaluate")
-def evaluate_schedules(db: Session = Depends(get_db)):
-    service = SchedulerService(db)
-    triggered = service.evaluate_schedules()
-    return {"status": "success", "triggered_jobs": triggered}
+def evaluate_schedules(jarvis: Jarvis = Depends(get_jarvis)):
+    return {"status": "success", "triggered_jobs": jarvis.evaluate_schedules()}

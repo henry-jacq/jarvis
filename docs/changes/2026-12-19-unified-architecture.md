@@ -120,3 +120,35 @@ Checked by hand against a scratch home:
 - `jarvis serve` on the default SQLite starts cleanly and serves `/` and `/api/v1/agents/`.
 - `jarvis secrets list` uses the Windows Credential Manager backend.
 - `jarvis desktop --benchmark 3` still meets 60 fps.
+
+## Step 3: facade and domain events
+
+**The facade.** `jarvis.engine.facade.Jarvis` is now the application's one API, with about 60 operations:
+- agents, executions, workflows and approvals;
+- projects, conversations, schedules and memory;
+- jobs and the queue;
+- settings, tools, audit and LLM providers;
+- system status and workers.
+
+Each `Jarvis` wraps one database session. REST gets one per request through `jarvis.service.deps.get_jarvis`, and scripts and MCP tools use `with Jarvis.open() as jarvis:`. A missing record raises `NotFound`; invalid input still raises `ValueError`.
+
+**Surfaces are adapters.**
+- Every REST router calls only the facade; no router builds a service, runs an executor or queries the database. Paths, request and response models and status codes are unchanged.
+- One app-wide handler turns `NotFound` into a 404. The detail now names the record, for example `Agent 'abc' not found.` instead of `Agent not found.`
+- The MCP server's 38 tools call only the facade too, and their JSON output is unchanged.
+
+**Domain events.** New kernel events, alongside the existing HUD-shared `JobUpdate` and `ConnectorStatus`:
+- `ExecutionUpdated`, `ApprovalRequested`, `ApprovalResolved`, `ScheduleFired` and `MemoryChanged`;
+- engine jobs publish the same `JobUpdate` the HUD's Jobs panel already understands.
+
+`jarvis/engine/domain_events.py` builds these from the rows the engine already writes:
+- **Built in `after_flush`**, while attribute history still shows what changed. Every write path publishes without the executors knowing.
+- **Published in `after_commit`** on the engine bus, with the thread-safe emit. A rolled-back transaction publishes nothing.
+- **Coalesced:** only the latest status per job and execution in one commit, every execution step, and one memory count per scope (decay can touch many rows).
+
+The service attaches its event loop to the engine bus at start-up. Processes with no loop attached (`jarvis db seed`, the stdio MCP server, spawned workers) drop events quietly; step 4 streams them to clients.
+
+**Tests:**
+- 8 new tests cover the job lifecycle and execution steps as events, memory counts, nothing published after a rollback, quiet dropping without a loop, `NotFound`, and the REST endpoints end to end against a temporary SQLite database (agents, 404s, running a task with the mock provider, jobs, projects, settings, memory, LLM, queue and audit).
+- 9 more tests run the MCP tools against a temporary database. A side-by-side run of the old and new MCP server on the same seeded database gave identical output for 25 calls.
+- 229 tests pass.
