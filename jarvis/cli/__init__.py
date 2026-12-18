@@ -4,8 +4,10 @@
     jarvis desktop     open the Jarvis desktop app (Holodesk HUD)
     jarvis mcp         run the MCP server for Claude Desktop (stdio)
     jarvis worker      run an extra background worker process
-    jarvis db init     create the database and tables
+    jarvis db init     create the database (MySQL) and bring the schema up to date
+    jarvis db upgrade  apply pending migrations
     jarvis db seed     load demo agents, workflows and projects
+    jarvis secrets     keep API keys in the OS keyring (set, delete, list, import)
     jarvis admin ...   approvals, queue, jobs, memory and schedules from the terminal
 
 Heavy modules (Qt, FastAPI, SQLAlchemy models) are imported only by the command that needs them.
@@ -38,8 +40,21 @@ def _parser() -> argparse.ArgumentParser:
 
     db = sub.add_parser("db", help="database setup")
     db_sub = db.add_subparsers(dest="db_command", metavar="<action>", required=True)
-    db_sub.add_parser("init", help="create the database (MySQL) and all tables")
+    db_sub.add_parser("init", help="create the database (MySQL) and bring the schema up to date")
+    db_sub.add_parser("upgrade", help="apply pending migrations")
     db_sub.add_parser("seed", help="load demo agents, workflows, schedules and projects")
+    revision = db_sub.add_parser("revision", help="(development) generate a migration from model changes")
+    revision.add_argument("-m", "--message", required=True)
+
+    secrets = sub.add_parser("secrets", help="keep API keys in the OS keyring")
+    sec_sub = secrets.add_subparsers(dest="secrets_command", metavar="<action>", required=True)
+    sec_set = sec_sub.add_parser("set", help="store a secret (prompts for the value, or reads it from stdin)")
+    sec_set.add_argument("name", help="for example GEMINI_API_KEY")
+    sec_del = sec_sub.add_parser("delete", help="remove a secret from the keyring")
+    sec_del.add_argument("name")
+    sec_sub.add_parser("list", help="show where each known secret comes from (never the value)")
+    sec_imp = sec_sub.add_parser("import", help="move API keys and tokens from .env into the keyring")
+    sec_imp.add_argument("--env-file", help="the .env file to read (default: the repo's .env)")
 
     sub.add_parser("admin", help="administer approvals, queue, jobs, memory and schedules")
     return p
@@ -86,14 +101,68 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "db":
-        if args.db_command == "init":
-            from jarvis.engine.bootstrap import init_db
+        return _db(args)
 
-            init_db()
-        else:
-            from jarvis.engine.demo_seed import seed_demo_data
-
-            seed_demo_data()
-        return 0
+    if args.command == "secrets":
+        return _secrets(args)
 
     raise AssertionError(f"unhandled command {args.command!r}")  # argparse rejects unknown commands
+
+
+def _db(args: argparse.Namespace) -> int:
+    if args.db_command == "init":
+        from jarvis.engine.bootstrap import init_db
+
+        init_db()
+    elif args.db_command == "upgrade":
+        from jarvis.engine.bootstrap import prepare_database
+
+        outcome = prepare_database()
+        print("Existing database adopted by migrations." if outcome == "stamped" else "Database is up to date.")
+    elif args.db_command == "revision":
+        from alembic import command
+
+        from jarvis.engine.bootstrap import alembic_config
+
+        command.revision(alembic_config(), message=args.message, autogenerate=True)
+    else:
+        from jarvis.engine.demo_seed import seed_demo_data
+
+        seed_demo_data()
+    return 0
+
+
+def _secrets(args: argparse.Namespace) -> int:
+    from jarvis.kernel import secrets
+
+    if args.secrets_command == "set":
+        if sys.stdin.isatty():
+            import getpass
+
+            value = getpass.getpass(f"{args.name}: ")
+        else:
+            value = sys.stdin.readline().rstrip("\r\n")
+        if not value:
+            print("Nothing stored: the value was empty.", file=sys.stderr)
+            return 1
+        secrets.set_secret(args.name, value)
+        print(f"Stored {args.name} in the OS keyring.")
+        return 0
+    if args.secrets_command == "delete":
+        removed = secrets.delete_secret(args.name)
+        print(f"Removed {args.name}." if removed else f"{args.name} was not in the keyring.")
+        return 0
+    if args.secrets_command == "list":
+        from jarvis.engine.llm.registry import api_key_names
+
+        names = api_key_names() + secrets.dotenv_secret_names()
+        for status in secrets.secret_status(names):
+            print(f"{status.name:<24} {status.source}")
+        return 0
+    env_file = args.env_file or secrets.ENV_FILE
+    moved = secrets.import_from_dotenv(env_file)
+    if moved:
+        print(f"Moved {', '.join(moved)} from {env_file} into the OS keyring.")
+    else:
+        print(f"No API keys or tokens found in {env_file}.")
+    return 0

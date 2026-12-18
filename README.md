@@ -22,7 +22,7 @@ The target architecture, and the steps toward it, are in [`docs/ARCHITECTURE.md`
 
 ## ⚡ Core Architecture & Principles
 
-- **Stateless Agents, Persistent State** — Memory, config, projects, conversations, workflows, executions, and jobs are stored centrally in MySQL. Agents only receive a bounded `ExecutionContext` per invocation.
+- **Stateless Agents, Persistent State** — Memory, config, projects, conversations, workflows, executions, and jobs are stored centrally in one database (SQLite by default, MySQL opt-in). Agents only receive a bounded `ExecutionContext` per invocation.
 - **No Direct DB Access** — Agents never receive credentials or raw SQL. All state retrieval is mediated by trusted services: *Context Builder*, *Memory Manager*, *Permission Engine*, *Queue Service*, *Workflow Service*.
 - **Dynamic Workflows & Human-in-the-Loop (HITL)** — Multi-agent workflows with conditional edge routing (`condition_expression`, evaluated by a restricted expression interpreter — never Python `eval`), `human_approval` gates, and checkpointed resume pinned to the workflow version the run started on. Agent nodes run as child executions, so tool gates inside a workflow pause and resume it too.
 - **Zero-Trust Permission Engine** — Tools are gated outside model reasoning: default-deny, with `allowed` (or `*`), `denied` and `requires_approval` lists (`ALLOW` / `DENY` / `REVIEW`). `REVIEW` pauses the execution until a human approves, then the tool runs. Built-in file tools are confined to `TOOL_WORKSPACE_ROOTS` plus the project's local repository.
@@ -50,7 +50,7 @@ Claude Desktop (MCP)          Client / REST API
    │                                               │
    Memory / App Settings / Workflows          WorkerManager (auto-spawn)
    Project / Conversations / Checkpoints           │
-   (MySQL System of Record)               WorkerEngine subprocess
+   (SQLite/MySQL System of Record)            WorkerEngine subprocess
    │                                       ├─ DB heartbeat every 10s
    └───────────────┬───────────────────────┘
                    │
@@ -72,22 +72,31 @@ uv sync
 ```
 Prefix commands with `uv run` (as below), or activate `.venv` first (`.\.venv\Scripts\activate` on Windows, `source .venv/bin/activate` elsewhere).
 
-### 2. Configure Environment
+### 2. Configure
+Nothing is required. By default Jarvis keeps its data in one per-user folder, `%LOCALAPPDATA%\Jarvis` (set `JARVIS_HOME` to move it):
+
+| File | What |
+|---|---|
+| `jarvis.db` | the SQLite database (WAL mode) |
+| `jarvis.toml` | optional settings, e.g. `PORT = 8100` |
+| `desktop.json` | desktop HUD settings |
+
+Settings come from, highest first: environment variables, `.env` in the repo (development, see `.env.example`), `jarvis.toml`, built-in defaults. To use MySQL instead of SQLite, set `DATABASE_URL=mysql+pymysql://user:pass@localhost:3306/jarvis`.
+
+**API keys live in the OS keyring** (Windows Credential Manager), never in plaintext files:
 ```bash
-cp .env.example .env
+uv run jarvis secrets set GEMINI_API_KEY   # prompts for the value
+uv run jarvis secrets list                 # where each key comes from (never the value)
+uv run jarvis secrets import               # move keys out of .env into the keyring
 ```
-Edit `.env` — key defaults:
-```
-DATABASE_URL=mysql+pymysql://root:root@localhost:3306/jarvis
-HOST=0.0.0.0
-PORT=8000
-```
+Environment variables still work (servers, CI); keys found in `.env` work too, with a warning.
 
 ### 3. Initialize & Seed Database
-Creates all tables (including `worker_processes`) and seeds demo agents, workflows, schedules, and project workspaces:
+The schema is managed by Alembic migrations (`jarvis/engine/migrations/`) and brought up to date automatically when the service starts. Databases created before migrations existed are adopted in place (stamped), never rebuilt. To do it by hand, or to load demo agents, workflows, schedules and project workspaces:
 ```bash
-uv run jarvis db init
-uv run jarvis db seed   # optional demo data
+uv run jarvis db init      # creates the MySQL database if needed, then migrates
+uv run jarvis db seed      # optional demo data
+uv run jarvis db revision -m "add x"   # development: generate a migration after changing models
 ```
 
 ### 4. Run the API Server
@@ -148,10 +157,7 @@ Add Jarvis to `%APPDATA%\Claude\claude_desktop_config.json`:
   "mcpServers": {
     "jarvis": {
       "command": "D:\\Playground\\Jarvis\\.venv\\Scripts\\jarvis.exe",
-      "args": ["mcp"],
-      "env": {
-        "DATABASE_URL": "mysql+pymysql://root:root@localhost:3306/jarvis"
-      }
+      "args": ["mcp"]
     }
   }
 }
@@ -292,13 +298,13 @@ uv run pytest
 
 Tests mirror the package: `tests/kernel/`, `tests/engine/`, `tests/service/`, `tests/mcp/`, `tests/desktop/`, plus `tests/test_cli.py`.
 
-**Engine (`tests/engine/`, 59 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools.
+**Engine (`tests/engine/`, 61 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools, and migrations that match the models exactly and adopt pre-migration databases.
 
-**Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 127 tests):** event bus, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
+**Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 142 tests):** event bus (including publishing from worker threads), configuration sources and the app-data folder, SQLite pragmas, keyring secrets, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
 
-**Service, MCP and CLI (8 tests):** the API routes, the MCP tool set, and command dispatch.
+**Service, MCP and CLI (9 tests):** the API routes, the MCP tool set, command dispatch, and the `db` and `secrets` commands.
 
-**194 tests, ~8s.**
+**212 tests, ~8s.**
 
 ---
 

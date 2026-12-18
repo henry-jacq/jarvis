@@ -100,3 +100,23 @@ async def test_emit_from_sync_code_delivers_in_order() -> None:
 def test_emit_needs_a_running_loop() -> None:
     with pytest.raises(RuntimeError):
         EventBus().emit(wake())
+
+
+async def test_other_threads_can_publish_once_a_loop_is_attached() -> None:
+    import threading
+
+    bus = EventBus()
+    got: list[Notice] = []
+    bus.subscribe(Notice, got.append)
+    assert bus.emit_threadsafe(Notice(text="too early")) is False  # no loop yet
+
+    bus.attach_loop()
+    worker = threading.Thread(target=lambda: bus.emit_threadsafe(Notice(text="from a worker thread")))
+    worker.start()
+    worker.join()
+    for _ in range(20):
+        await asyncio.sleep(0.01)
+        if got:
+            break
+    await bus.drain()
+    assert [n.text for n in got] == ["from a worker thread"]

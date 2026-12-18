@@ -9,13 +9,6 @@ from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy.orm import Session
 
-from dotenv import load_dotenv
-from jarvis.kernel.config import BASE_DIR
-
-_env_path = os.path.join(BASE_DIR, ".env")
-if os.path.exists(_env_path):
-    load_dotenv(_env_path)
-
 from jarvis.kernel.db import SessionLocal
 from jarvis.engine.jobs.queue_service import QueueService
 from jarvis.engine.jobs.job_manager import JobManager

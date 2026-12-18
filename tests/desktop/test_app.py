@@ -15,7 +15,7 @@ def test_cli_flags() -> None:
 
 
 def test_config_dir_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JARVIS_CONFIG_DIR", str(tmp_path / "env"))
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "env"))
     assert _config_dir(parse_args([])) == tmp_path / "env"
     assert _config_dir(parse_args(["--config-dir", str(tmp_path / "cli")])) == tmp_path / "cli"
 

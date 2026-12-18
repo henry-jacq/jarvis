@@ -1,4 +1,4 @@
-from jarvis.kernel.db import SessionLocal, engine, Base
+from jarvis.kernel.db import SessionLocal
 import jarvis.engine.models
 from jarvis.engine.models.projects import Project
 from jarvis.engine.models.memory import GlobalMemory, ProjectMemory
@@ -13,7 +13,7 @@ from jarvis.engine.schemas.agent import AgentCreate, AgentVersionCreate
 from jarvis.engine.schemas.conversation import ConversationCreate, MessageCreate
 from jarvis.engine.schemas.job import JobCreate
 from jarvis.engine.schemas.schedule import ScheduleCreate
-from jarvis.engine.bootstrap import ensure_mysql_database_exists
+from jarvis.engine.bootstrap import ensure_mysql_database_exists, prepare_database
 
 from jarvis.engine.models.workflows import Workflow
 from jarvis.engine.workflows.workflow_service import WorkflowService
@@ -29,7 +29,7 @@ def seed_demo_data():
     ensure_mysql_database_exists()
     db = SessionLocal()
     try:
-        Base.metadata.create_all(bind=engine)
+        prepare_database()
 
         # 1. Register builtin safe tools
         tool_reg = ToolRegistry(db)

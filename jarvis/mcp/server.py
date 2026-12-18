@@ -3,13 +3,6 @@ import json
 import logging
 import os
 
-from dotenv import load_dotenv
-from jarvis.kernel.config import BASE_DIR
-
-env_path = os.path.join(BASE_DIR, ".env")
-if os.path.exists(env_path):
-    load_dotenv(env_path)
-
 from jarvis.kernel.db import SessionLocal
 
 # Services

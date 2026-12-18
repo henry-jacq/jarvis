@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 import qasync
-from PySide6.QtCore import QObject, QStandardPaths, Qt, QTimer, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
@@ -22,6 +22,7 @@ from jarvis.desktop import __version__
 from jarvis.desktop.config.settings import SettingsStore
 from jarvis.desktop.config.theme import available_themes
 from jarvis.kernel.bus import EventBus
+from jarvis.kernel.config import HOME_ENV, jarvis_home
 from jarvis.kernel.events import InputEvent, InputKind, InputSource
 from jarvis.desktop.input.audio import LevelMeter
 from jarvis.desktop.input.mock_source import MockSource
@@ -35,7 +36,6 @@ from jarvis.desktop.ui.window import WindowController
 log = logging.getLogger("jarvis.desktop")
 
 SETTINGS_FILE = "desktop.json"
-CONFIG_DIR_ENV = "JARVIS_CONFIG_DIR"
 
 QML_MAIN = Path(__file__).parent / "ui" / "qml" / "Main.qml"
 
@@ -58,9 +58,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _config_dir(args: argparse.Namespace) -> Path:
     if args.config_dir:
         return args.config_dir
-    if env := os.environ.get(CONFIG_DIR_ENV):
-        return Path(env)
-    return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation))
+    return jarvis_home()
 
 
 def _adopt_legacy_settings(path: Path) -> None:
@@ -111,7 +109,7 @@ class DesktopApp:
         args = self.args
         self.bus = EventBus()
         settings_path = _config_dir(args) / SETTINGS_FILE
-        if not args.config_dir and not os.environ.get(CONFIG_DIR_ENV):
+        if not args.config_dir and not os.environ.get(HOME_ENV):
             _adopt_legacy_settings(settings_path)
         self.store = SettingsStore(settings_path, persist=args.benchmark is None)
         self.settings = self.store.load()

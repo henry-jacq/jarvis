@@ -13,10 +13,11 @@ import logging
 import os
 import threading
 from dataclasses import replace
-from functools import lru_cache
 from typing import Any, Dict, List, Optional, Type
 
 from jarvis.engine.llm.base import LLMProvider, LLMProviderError, LLMRequest, LLMResponse, ProviderConfig
+
+from jarvis.kernel.secrets import get_secret
 
 logger = logging.getLogger(__name__)
 
@@ -60,21 +61,19 @@ def list_provider_types() -> List[str]:
 
 # ── configuration ───────────────────────────────────────────────────────────
 
-@lru_cache(maxsize=1)
-def _dotenv_values() -> Dict[str, str]:
-    from jarvis.kernel.config import ENV_FILE
-    try:
-        from dotenv import dotenv_values
-        return {k: v for k, v in dotenv_values(ENV_FILE).items() if v is not None}
-    except Exception:
-        return {}
-
-
 def _env(name: Optional[str]) -> Optional[str]:
-    if not name:
-        return None
-    value = os.environ.get(name) or _dotenv_values().get(name)
-    return value or None
+    """API keys come from the OS keyring first (see jarvis.kernel.secrets)."""
+    return get_secret(name)
+
+
+def api_key_names() -> List[str]:
+    """Names of the secrets the built-in providers and presets read (for `jarvis secrets list`)."""
+    names = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"}
+    for name, preset in OPENAI_COMPATIBLE_PRESETS.items():
+        key_env = preset.get("api_key_env", f"{name.upper()}_API_KEY")
+        if key_env:  # local servers such as LM Studio need no key
+            names.add(key_env)
+    return sorted(names)
 
 
 def _builtin_configs() -> Dict[str, ProviderConfig]:
@@ -90,17 +89,17 @@ def _builtin_configs() -> Dict[str, ProviderConfig]:
         ),
         "openai": ProviderConfig(
             name="openai", type="openai", base_url=settings.OPENAI_BASE_URL,
-            api_key=settings.OPENAI_API_KEY or _env("OPENAI_API_KEY"),
+            api_key=_env("OPENAI_API_KEY"),
             default_model=settings.DEFAULT_OPENAI_MODEL, timeout=timeout,
         ),
         "anthropic": ProviderConfig(
             name="anthropic", type="anthropic", base_url=settings.ANTHROPIC_BASE_URL,
-            api_key=settings.ANTHROPIC_API_KEY or _env("ANTHROPIC_API_KEY"),
+            api_key=_env("ANTHROPIC_API_KEY"),
             default_model=settings.DEFAULT_ANTHROPIC_MODEL, timeout=timeout,
         ),
         "gemini": ProviderConfig(
             name="gemini", type="gemini", base_url=settings.GEMINI_BASE_URL,
-            api_key=settings.GEMINI_API_KEY or _env("GEMINI_API_KEY"),
+            api_key=_env("GEMINI_API_KEY"),
             default_model=settings.DEFAULT_GEMINI_MODEL, timeout=timeout,
         ),
     }
@@ -192,7 +191,6 @@ def reload_providers() -> None:
     with _LOCK:
         _CONFIGS = None
         _INSTANCES.clear()
-        _dotenv_values.cache_clear()
 
 
 # ── instances & generation ──────────────────────────────────────────────────

@@ -40,6 +40,7 @@ class Subscription:
 
 class EventBus:
     def __init__(self, history_size: int = 500) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._subs: dict[type[Event], list[Subscription]] = {}
         self._history: deque[Event] = deque(maxlen=history_size)
         self._pending: set[asyncio.Task[None]] = set()
@@ -75,10 +76,29 @@ class EventBus:
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
 
+    def attach_loop(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        """Tie the bus to the event loop that runs it, so other threads can publish."""
+        self._loop = loop or asyncio.get_running_loop()
+
+    def emit_threadsafe(self, event: Event) -> bool:
+        """Publish from any thread (the engine runs in worker threads). False if no loop is attached."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            log.debug("Dropped %s: no event loop attached to the bus", type(event).__name__)
+            return False
+        loop.call_soon_threadsafe(self.emit, event)
+        return True
+
     async def drain(self) -> None:
         """Wait until every event passed to ``emit`` has been delivered."""
-        while self._pending:
-            await asyncio.gather(*list(self._pending))
+        while True:
+            waiting = [task for task in self._pending if not task.done()]
+            if not waiting:
+                # Awaiting only finished tasks never yields, so their done-callbacks
+                # would never run; drop them here instead of spinning forever.
+                self._pending.difference_update([task for task in self._pending if task.done()])
+                return
+            await asyncio.gather(*waiting)
 
     @property
     def history(self) -> list[Event]:

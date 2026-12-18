@@ -16,10 +16,13 @@ The owner wants a single codebase: do not split parts of it into sub-projects wi
 
 ## Commands
 - `uv sync`: create `.venv` (Python 3.12) with every locked dependency. The old pip `venv/` (Python 3.11) and `requirements.txt` are gone; don't recreate them.
-- `uv run pytest`: all tests. Qt tests use the offscreen platform; no test needs a camera, mic, network or MySQL.
+- `uv run pytest`: all tests. Qt tests use the offscreen platform; no test needs a camera, mic, network or MySQL. `tests/conftest.py` points `JARVIS_HOME` at a temp folder and swaps in an in-memory keyring, so tests never touch real user data or credentials.
 - `uv run jarvis serve`: the engine service (REST API at http://localhost:8000/docs). `uv run jarvis mcp`: the MCP server for Claude Desktop.
 - `uv run jarvis desktop`: the desktop HUD (`--help` for flags; `--benchmark 20` measures frame rate and exits).
-- `uv run jarvis db init` / `jarvis db seed`: create tables / load demo data. `uv run jarvis worker`, `uv run jarvis admin ...`.
+- `uv run jarvis db init` / `jarvis db upgrade` / `jarvis db seed`: create the database / apply migrations / load demo data. After changing ORM models, generate a migration with `uv run jarvis db revision -m "..."` and review it; a test fails if models and migrations drift.
+- `uv run jarvis secrets set|list|import|delete`: API keys in the OS keyring. Read secrets with `jarvis.kernel.secrets.get_secret`, never from `Settings` or `os.environ`.
+- `uv run jarvis worker`, `uv run jarvis admin ...`.
+- User data lives in `JARVIS_HOME` (default `%LOCALAPPDATA%\Jarvis`): `jarvis.db` (SQLite, the default), `jarvis.toml`, `desktop.json`. MySQL is opt-in via `DATABASE_URL`.
 - `uv run python scripts/build_shaders.py`: recompile `jarvis/desktop/ui/shaders/*.frag` to `.qsb` after editing a shader.
 - Add dependencies with `uv add <pkg>` (or `uv add --dev`), never by hand-editing the lockfile.
 

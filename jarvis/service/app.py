@@ -5,7 +5,8 @@ from fastapi import FastAPI
 from contextlib import asynccontextmanager
 
 from jarvis.kernel.config import settings
-from jarvis.kernel.db import engine, Base, SessionLocal
+from jarvis.kernel.db import SessionLocal
+from jarvis.engine.bootstrap import prepare_database
 from jarvis.service.api.v1.router import api_v1_router
 from jarvis.engine.tools.tool_registry import ToolRegistry
 from jarvis.engine.jobs.scheduler_service import SchedulerService
@@ -50,8 +51,8 @@ async def lifespan(app: FastAPI):
     global running_flag
     running_flag = True
     
-    # 1. Initialize DB tables
-    Base.metadata.create_all(bind=engine)
+    # 1. Bring the database schema up to date (Alembic; adopts pre-migration databases)
+    prepare_database()
     
     # 2. Register builtin safe tools into DB registry
     db = SessionLocal()

@@ -45,3 +45,31 @@ def test_db_commands_call_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     assert main(["db", "init"]) == 0
     assert main(["db", "seed"]) == 0
     assert calls == ["init", "seed"]
+
+
+def test_db_upgrade_and_secrets(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path) -> None:  # noqa: ANN001
+    import io
+
+    from jarvis.kernel import secrets
+    from tests.conftest import TEST_KEYRING
+
+    monkeypatch.setattr("jarvis.engine.bootstrap.prepare_database", lambda: "stamped")
+    assert main(["db", "upgrade"]) == 0
+    assert "adopted" in capsys.readouterr().out
+
+    TEST_KEYRING.store.clear()
+    monkeypatch.setattr("sys.stdin", io.StringIO("sk-test\n"))
+    assert main(["secrets", "set", "GEMINI_API_KEY"]) == 0
+    assert secrets.get_secret("GEMINI_API_KEY") == "sk-test"
+
+    monkeypatch.setattr(secrets, "ENV_FILE", tmp_path / ".env")
+    assert main(["secrets", "list"]) == 0
+    listing = capsys.readouterr().out
+    assert "GEMINI_API_KEY" in listing and "keyring" in listing and "sk-test" not in listing
+
+    env_file = tmp_path / "other.env"
+    env_file.write_text("GROQ_API_KEY=gk\nPORT=1\n", encoding="utf-8")
+    assert main(["secrets", "import", "--env-file", str(env_file)]) == 0
+    assert secrets.get_secret("GROQ_API_KEY") == "gk"
+    assert env_file.read_text(encoding="utf-8") == "PORT=1\n"
+    assert main(["secrets", "delete", "GROQ_API_KEY"]) == 0
