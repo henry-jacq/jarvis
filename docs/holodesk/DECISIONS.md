@@ -6,6 +6,7 @@ Last updated 2026-12-19. These override the original BRIEF.md where they differ.
 - Plan written 2026-12-17 (see PLAN.md). **Approved by the owner on 2026-12-18.**
 - Code lives in the Jarvis repo as one codebase (owner decision, 2026-12-19): the `holodesk/` package sits next to the agent runtime in `app/` and shares the repo's `pyproject.toml`, `uv.lock`, `.venv` and `tests/`.
 - Phase 1, the UI shell only, was built on 2026-12-19 and meets its exit criteria on the dev laptop (about 143 fps on Intel UHD integrated graphics). Awaiting the owner's review before Phase 2 (gestures) starts.
+- 2026-12-19: the owner asked to unify Holodesk and the agent runtime. The target architecture is in `docs/ARCHITECTURE.md`, **approved by the owner on 2026-12-19**; its migration steps come before Phase 2.
 
 ## Owner decisions (2026-12-17)
 - Primary OS: **Windows 11**. macOS second, Linux best effort.
@@ -21,6 +22,9 @@ Last updated 2026-12-19. These override the original BRIEF.md where they differ.
 ## Owner decisions (2026-12-19)
 - One codebase: no Holodesk sub-project with its own `pyproject.toml`, lockfile, virtualenv or tests. Everything shares the repo's; the agent runtime moved from pip and `requirements.txt` on Python 3.11 to uv on Python 3.12 with it.
 - The handoff pack in `context/` was removed once its contents were in `docs/holodesk/` and the root `CLAUDE.md`.
+- Unify Holodesk and the engine (details in `docs/ARCHITECTURE.md`): **one engine service** that the HUD, MCP server and REST clients connect to; **Pydantic AI underneath** the engine's existing provider registry; **SQLite by default, MySQL opt-in**, with Alembic migrations. Existing work was committed first (`01eb46c`, `afb3826`, `4f7bf9c`).
+- Architecture plan approved; start the migration steps.
+- Naming: **Jarvis** is the main name everywhere, the desktop app included (`jarvis desktop`, HUD titled JARVIS). Holodesk appears only as subtext, such as the HUD's subtitle.
 
 ## Implementation choices in Phase 1 (2026-12-19)
 - The waveform is synthetic by default; the microphone is opt-in (M key or `--mic`), reads a level only, and shows a red orb ring plus "MIC LIVE" while open.

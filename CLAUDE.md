@@ -5,7 +5,9 @@ One codebase, one environment, one test suite:
 - **`app/`, `main.py`, `mcp_server.py`, `scripts/`**: the agent runtime and control plane (FastAPI + SQLAlchemy/MySQL), exposed to Claude Desktop over MCP. See `README.md`.
 - **`holodesk/`**: Holodesk, the Jarvis-style desktop assistant: holographic HUD (PySide6/QML), webcam hand gestures, offline voice, a provider-agnostic LLM core with a crisp Jarvis persona, connectors for everyday apps, an async job engine, and a Windows installer.
 - **`tests/`**: backend tests at the top level, Holodesk tests in `tests/holodesk/`.
-- **`docs/`**: `docs/changes/` (change summaries) and `docs/holodesk/` (Holodesk brief, decisions, plan).
+- **`docs/`**: `ARCHITECTURE.md` (target architecture), `docs/changes/` (change summaries) and `docs/holodesk/` (Holodesk brief, decisions, plan).
+
+**Architecture upgrade:** the owner chose to unify Holodesk and the engine (one engine service, Pydantic AI under the provider registry, SQLite by default). The plan is `docs/ARCHITECTURE.md`, **approved 2026-12-19**; work through its migration steps in order, one commit each, tests green. **Jarvis** is the main name everywhere (desktop app included); Holodesk appears only as subtext.
 
 The owner wants a single codebase: do not split parts of it into sub-projects with their own `pyproject.toml`, lockfile, virtualenv or test suite.
 
@@ -25,11 +27,11 @@ Read these before changing anything in `holodesk/`:
 - `docs/holodesk/PLAN.md`: the full implementation plan (stack, architecture, data flow, roadmap, risks, open questions).
 
 ### Working rules
-- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. Ask before starting Phase 2.
+- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` (approved) comes before Phase 2. Ask before starting Phase 2.
 - Build one phase at a time; each phase must end runnable and demo-able, with the exit criteria in PLAN.md.
 - Primary target: Windows 11. Python 3.12, `uv` with a hashed lockfile.
 - Modular monolith under `holodesk/`: `ui/`, `input/`, `core/`, `connectors/`, `jobs/`, `config/`. Each layer testable alone.
-- Holodesk does not import from `app/` today; the plan gives it its own job engine and storage. Raise it with the owner before coupling the two.
+- How the desktop app and the engine join is set by `docs/ARCHITECTURE.md`.
 - Everything talks through the typed event bus. Gesture, voice and keyboard emit the same `InputEvent`s; gesture is never a dependency.
 - Theme is token-driven (`holodesk/config/themes/holodesk-blue.toml`): blue accent, dark glassy panels, glow, scan lines, particles, 60 fps. No hard-coded colours in QML.
 - Persona lives in `holodesk/config/persona/jarvis.toml`, never hard-coded: crisp, dry, concise, confirms before acting, reports outcomes in one line.
