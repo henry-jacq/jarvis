@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_, and_
 from app.models.queue import QueueMessage
 from app.schemas.queue import QueueMessageCreate
 from app.core.config import settings
@@ -44,30 +44,69 @@ class QueueService:
 
     def claim_next_message(self, worker_id: str, topic: str = "default") -> Optional[QueueMessage]:
         """
-        Atomically claims next pending message from primary MySQL queue.
-        Uses FOR UPDATE locking where supported or optimistic status updates.
+        Atomically claims the next available message.
+
+        Claimable = PENDING and due, or CLAIMED with a lock older than
+        QUEUE_VISIBILITY_TIMEOUT_SECONDS (its worker died mid-processing).
+        The claim is a conditional UPDATE guarded by (status, attempts), so two
+        workers can never claim the same message on any database backend.
         """
         now = datetime.now(timezone.utc)
+        stale_cutoff = now - timedelta(seconds=settings.QUEUE_VISIBILITY_TIMEOUT_SECONDS)
 
-        # Query next available message
-        query = self.db.query(QueueMessage).filter(
+        candidates = self.db.query(QueueMessage).filter(
             QueueMessage.topic == topic,
-            QueueMessage.status == "PENDING",
-            QueueMessage.available_at <= now
-        ).order_by(QueueMessage.priority.desc(), QueueMessage.created_at.asc())
+            or_(
+                and_(QueueMessage.status == "PENDING", QueueMessage.available_at <= now),
+                and_(QueueMessage.status == "CLAIMED", QueueMessage.locked_at < stale_cutoff),
+            )
+        ).order_by(QueueMessage.priority.desc(), QueueMessage.created_at.asc()).limit(10).all()
 
-        # Atomically select & lock
-        msg = query.with_for_update(skip_locked=True).first() if not settings.DATABASE_URL.startswith("sqlite") else query.first()
+        for msg in candidates:
+            prev_status, prev_attempts = msg.status, msg.attempts
+            guard = self.db.query(QueueMessage).filter(
+                QueueMessage.id == msg.id,
+                QueueMessage.status == prev_status,
+                QueueMessage.attempts == prev_attempts,
+            )
 
+            if prev_status == "CLAIMED" and prev_attempts >= msg.max_attempts:
+                # Orphaned on its final attempt: give up rather than run it again.
+                if guard.update({
+                    QueueMessage.status: "DEAD_LETTER",
+                    QueueMessage.locked_at: None,
+                    QueueMessage.locked_by: None,
+                    QueueMessage.last_error: "Worker lock expired on final attempt.",
+                }, synchronize_session=False):
+                    logger.warning("Queue message %s dead-lettered after orphaned final attempt.", msg.id)
+                self.db.commit()
+                continue
+
+            updated = guard.update({
+                QueueMessage.status: "CLAIMED",
+                QueueMessage.locked_at: now,
+                QueueMessage.locked_by: worker_id,
+                QueueMessage.attempts: prev_attempts + 1,
+            }, synchronize_session=False)
+            self.db.commit()
+            if updated == 1:
+                if prev_status == "CLAIMED":
+                    logger.warning("Reclaimed orphaned queue message %s (previous lock expired).", msg.id)
+                self.db.refresh(msg)
+                return msg
+            self.db.expire(msg)  # another worker won the race; try the next candidate
+        return None
+
+    def dead_letter_message(self, message_id: str, error_msg: str) -> Optional[QueueMessage]:
+        msg = self.db.query(QueueMessage).filter(QueueMessage.id == message_id).first()
         if msg:
-            msg.status = "CLAIMED"
-            msg.locked_at = now
-            msg.locked_by = worker_id
-            msg.attempts += 1
+            msg.status = "DEAD_LETTER"
+            msg.last_error = error_msg
+            msg.locked_at = None
+            msg.locked_by = None
             self.db.commit()
             self.db.refresh(msg)
-            return msg
-        return None
+        return msg
 
     def complete_message(self, message_id: str) -> Optional[QueueMessage]:
         msg = self.db.query(QueueMessage).filter(QueueMessage.id == message_id).first()

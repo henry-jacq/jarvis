@@ -137,9 +137,12 @@ class WorkerEngine:
         start_time = time.time()
         job_id     = msg.payload.get("job_id")
 
-        # Update Job status to RUNNING
+        # Update Job status to RUNNING (skip jobs cancelled after enqueue)
         if job_id:
             job = job_mgr.get_job(job_id)
+            if job and job.status == "CANCELLED":
+                queue_svc.dead_letter_message(msg.id, "Job cancelled by user")
+                return True
             if job:
                 job.status = "RUNNING"
                 db.commit()
@@ -160,7 +163,8 @@ class WorkerEngine:
 
                 latency_ms = round((time.time() - start_time) * 1000, 2)
 
-                if execution.status == "COMPLETED":
+                # WAITING_FOR_APPROVAL is a successful hand-off to a human, not a failure to retry.
+                if execution.status in ["COMPLETED", "WAITING_FOR_APPROVAL"]:
                     queue_svc.complete_message(msg.id)
                     if job_id:
                         job = job_mgr.get_job(job_id)
@@ -227,16 +231,23 @@ class WorkerEngine:
                         )
 
             else:
-                # Unknown payload types — complete gracefully
+                # Unknown payload types cannot be processed; dead-letter them instead of
+                # reporting a success that never happened.
                 latency_ms = round((time.time() - start_time) * 1000, 2)
-                queue_svc.complete_message(msg.id)
+                err = f"Unknown payload_type '{msg.payload_type}'"
+                queue_svc.dead_letter_message(msg.id, err)
                 if job_id:
                     job_mgr.record_attempt(
                         job_id         = job_id,
                         attempt_number = msg.attempts,
-                        status         = "SUCCESS",
-                        latency_ms     = latency_ms
+                        status         = "FAILURE",
+                        latency_ms     = latency_ms,
+                        error_message  = err
                     )
+                    job = job_mgr.get_job(job_id)
+                    if job and job.status != "CANCELLED":
+                        job.status = "FAILED"
+                        db.commit()
 
             return True
 

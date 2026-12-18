@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
     DEFAULT_GEMINI_MODEL: Optional[str] = None
     LLM_TIMEOUT_SECONDS: float = 60.0
-    # Provider used when the requested one fails ("" = fail the execution instead)
-    LLM_FALLBACK_PROVIDER: str = "mock"
+    # Provider used when the requested one fails ("" = fail the execution instead).
+    # Set to "mock" for offline demos; never silently fake results by default.
+    LLM_FALLBACK_PROVIDER: str = ""
     # Custom provider definitions: JSON file path and/or inline JSON
     LLM_PROVIDERS_FILE: Optional[str] = "llm_providers.json"
     LLM_PROVIDERS_JSON: Optional[str] = None
@@ -45,6 +46,23 @@ class Settings(BaseSettings):
     MAX_WORKFLOW_DEPTH: int = 3
     MAX_NODES: int = 20
     MAX_PARALLEL_BRANCHES: int = 5
+    # Max node visits per workflow run (bounds conditional loops); exceeding it fails the run
+    MAX_WORKFLOW_STEPS: int = 50
+    # Max LLM -> tool -> LLM round trips in a single agent execution
+    MAX_TOOL_ROUNDS: int = 3
+
+    # Tool sandbox: filesystem roots built-in tools may touch (os.pathsep- or comma-separated).
+    # Empty = the Jarvis project directory. A project's local `repository` path is always allowed.
+    TOOL_WORKSPACE_ROOTS: Optional[str] = None
+
+    # Queue: a CLAIMED message whose lock is older than this is assumed orphaned
+    # (worker crashed) and becomes claimable again.
+    QUEUE_VISIBILITY_TIMEOUT_SECONDS: int = 900
+
+    # Memory: items below MIN_IMPORTANCE are left out of agent context;
+    # decay deletes items that fall below EVICTION_THRESHOLD.
+    MEMORY_MIN_IMPORTANCE: float = 0.1
+    MEMORY_EVICTION_THRESHOLD: float = 0.05
 
     # Platform
     LOG_LEVEL: str = "INFO"

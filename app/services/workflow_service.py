@@ -17,6 +17,10 @@ class WorkflowService:
         self.db = db
 
     def create_workflow(self, payload: WorkflowCreate) -> Workflow:
+        # Validate the initial graph before writing anything, so a bad graph leaves no orphan row.
+        from app.runtime.workflow_compiler import WorkflowCompiler
+        WorkflowCompiler().validate_graph(payload.initial_version.nodes, payload.initial_version.edges)
+
         wf = Workflow(
             name=payload.name,
             description=payload.description,
@@ -35,7 +39,11 @@ class WorkflowService:
         return wf
 
     def publish_version(self, workflow_id: str, payload: WorkflowVersionCreate) -> WorkflowVersion:
-        latest = self.db.query(WorkflowVersion).filter(
+        # Reject broken graphs before anything is written.
+        from app.runtime.workflow_compiler import WorkflowCompiler
+        WorkflowCompiler().validate_graph(payload.nodes, payload.edges)
+
+        latest =self.db.query(WorkflowVersion).filter(
             WorkflowVersion.workflow_id == workflow_id
         ).order_by(WorkflowVersion.version.desc()).first()
 
@@ -187,7 +195,12 @@ class WorkflowService:
         req = self.get_approval_request(approval_id)
         if not req:
             raise ValueError(f"Approval request '{approval_id}' not found.")
-        req.status = decision.upper()
+        decision = (decision or "").upper()
+        if decision not in ("APPROVED", "REJECTED"):
+            raise ValueError(f"Invalid decision '{decision}'. Use APPROVED or REJECTED.")
+        if req.status != "PENDING":
+            raise ValueError(f"Approval request '{approval_id}' was already resolved ({req.status}).")
+        req.status = decision
         req.reviewer_feedback = feedback
         req.resolved_at = datetime.now(timezone.utc)
         self.db.commit()

@@ -106,8 +106,8 @@ TOOLS_DEFINITIONS = [
                 "model_provider":{"type": "string",  "description": "Configured LLM provider name: 'ollama', 'openai', 'anthropic', 'gemini', 'groq', 'openrouter', 'mock', or any custom name from llm_providers.json", "default": "ollama"},
                 "model_name":    {"type": "string",  "description": "Model name for the provider, e.g. 'llama3.2', 'claude-opus-5-5'",          "default": "llama3.2"},
                 "temperature":   {"type": "number",  "description": "Sampling temperature (0.0–1.0)",               "default": 0.7},
-                "tool_policy":   {"type": "object",  "description": "Tool permission policy {allowed:[], denied:[], requires_approval:[]}"},
-                "memory_policy": {"type": "object",  "description": "Memory scope policy {read_scopes:[global,agent,project], write:true}"},
+                "tool_policy":   {"type": "object",  "description": "Tool permission policy {allowed:[], denied:[], requires_approval:[]}. Default-deny: only tools in allowed (or '*') run; requires_approval tools pause for a human."},
+                "memory_policy": {"type": "object",  "description": "Memory scope policy {read_scopes:[global,agent,project], write:true, write_scopes:[agent,project]}"},
                 "context_policy":{"type": "object",  "description": "Context budget policy {max_tokens:4096}"}
             },
             "required": ["name", "role", "system_prompt"]
@@ -467,7 +467,7 @@ TOOLS_DEFINITIONS = [
     },
     {
         "name": "jarvis_apply_memory_decay",
-        "description": "Apply an importance decay factor to all memory records (soft eviction). Returns count of records updated.",
+        "description": "Apply an importance decay factor to all memory records. Records that fall below MEMORY_EVICTION_THRESHOLD are deleted. Returns counts of records decayed and evicted.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -918,11 +918,16 @@ def handle_tool_call(tool_name: str, arguments: dict) -> str:
                 decision     = arguments["decision"],
                 feedback     = arguments.get("feedback"),
             )
-            return json.dumps({
+            result = {
                 "execution_id": exec_rec.id,
                 "status":       exec_rec.status,
                 "output_data":  exec_rec.output_data,
-            }, indent=2, default=str)
+            }
+            if exec_rec.parent_execution_id:
+                parent = db.query(Execution).filter(Execution.id == exec_rec.parent_execution_id).first()
+                if parent:
+                    result["parent_execution"] = {"execution_id": parent.id, "status": parent.status}
+            return json.dumps(result, indent=2, default=str)
 
         # ── PROJECT MANAGEMENT ───────────────────────────────────────────────
         elif tool_name == "jarvis_list_projects":
@@ -1148,8 +1153,9 @@ def handle_tool_call(tool_name: str, arguments: dict) -> str:
             decay_factor = arguments.get("decay_factor", 0.9)
             updated      = mem_mgr.apply_memory_decay(decay_factor=decay_factor)
             return json.dumps({
-                "decay_factor":   decay_factor,
+                "decay_factor":    decay_factor,
                 "records_updated": updated,
+                "records_evicted": getattr(mem_mgr, "last_evicted_count", 0),
             }, indent=2)
 
         # ── JOBS & QUEUE ─────────────────────────────────────────────────────

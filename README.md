@@ -10,12 +10,12 @@ Jarvis is a self-hosted agent control plane designed to run AI agents securely w
 
 - **Stateless Agents, Persistent State** — Memory, config, projects, conversations, workflows, executions, and jobs are stored centrally in MySQL. Agents only receive a bounded `ExecutionContext` per invocation.
 - **No Direct DB Access** — Agents never receive credentials or raw SQL. All state retrieval is mediated by trusted services: *Context Builder*, *Memory Manager*, *Permission Engine*, *Queue Service*, *Workflow Service*.
-- **Dynamic Workflows & Human-in-the-Loop (HITL)** — Multi-agent static & dynamic workflows with conditional edge routing (`condition_expression`), `human_approval` pause interrupts (`WAITING_FOR_APPROVAL`), and checkpoint resume handlers.
-- **Zero-Trust Permission Engine** — Tools are gated outside model reasoning using runtime permission policies (`ALLOW`, `DENY`, `REVIEW`), creating interactive approval requests on `REVIEW` hits.
+- **Dynamic Workflows & Human-in-the-Loop (HITL)** — Multi-agent workflows with conditional edge routing (`condition_expression`, evaluated by a restricted expression interpreter — never Python `eval`), `human_approval` gates, and checkpointed resume pinned to the workflow version the run started on. Agent nodes run as child executions, so tool gates inside a workflow pause and resume it too.
+- **Zero-Trust Permission Engine** — Tools are gated outside model reasoning: default-deny, with `allowed` (or `*`), `denied` and `requires_approval` lists (`ALLOW` / `DENY` / `REVIEW`). `REVIEW` pauses the execution until a human approves, then the tool runs. Built-in file tools are confined to `TOOL_WORKSPACE_ROOTS` plus the project's local repository.
 - **Dynamic Worker Spawning** — Background workers are tracked in the DB (`worker_processes` table). When a background job is submitted and no healthy worker is detected, one is spawned automatically as a subprocess. Workers register on startup and emit a heartbeat every 10 seconds; stale heartbeats (>30s) mark a worker as `CRASHED` and trigger a fresh spawn.
 - **Generic DB Queue & Async Workers** — Durable queue (`queue_messages`) stores generic work payloads with atomic claiming, backoff retries, and optional Redis dispatch (`REDIS_URL`).
 - **Conversations & Long-Lived Project Workspaces** — Conversations can evolve into Projects containing objectives, tasks, documents, research, and execution history.
-- **System App Settings & Workflow Limits** — Centralized settings enforce `MAX_WORKFLOW_DEPTH` (3), `MAX_NODES` (20), `MAX_PARALLEL_BRANCHES` (5).
+- **System App Settings & Workflow Limits** — Graphs are validated at publish time (`MAX_NODES`, unique keys, single entry node, one default edge per node, safe conditions). Runs are bounded by `MAX_WORKFLOW_STEPS` and agents by `MAX_TOOL_ROUNDS`. `MAX_WORKFLOW_DEPTH` and `MAX_PARALLEL_BRANCHES` are reserved for nested/parallel workflows (not yet implemented).
 
 ---
 
@@ -104,7 +104,7 @@ Every agent version names a provider in `model_provider` and a model in `model_n
 
 **Configure**: set keys in `.env` (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, …). To add endpoints or change defaults, copy `llm_providers.example.json` to `llm_providers.json`, or put the same JSON in `LLM_PROVIDERS_JSON`. Each entry takes `type`, `base_url`, `api_key_env`, `default_model`, `timeout`, `headers` and `options`. An entry that reuses a built-in name only overrides the fields it sets.
 
-**Fallback**: when a provider call fails, Jarvis retries once on `LLM_FALLBACK_PROVIDER` (default `mock`). The result carries `fallback_reason`, which is also recorded in the `llm_call_completed` execution event. Set `LLM_FALLBACK_PROVIDER=` (empty) to make executions fail instead.
+**Fallback**: by default, a failed provider call fails the execution. Set `LLM_FALLBACK_PROVIDER=mock` (or another provider name) to retry once on that provider instead. The result then carries `fallback_reason`, which is also recorded in the `llm_call_completed` execution event.
 
 **Inspect**: `GET /api/v1/llm/providers` lists configured providers (keys redacted). `POST /api/v1/llm/providers/reload` re-reads the config.
 
@@ -180,6 +180,27 @@ Reload Claude Desktop — Jarvis tools appear automatically.
 
 ---
 
+## 🛠 Agent Tool & Memory Protocol
+
+Agents call tools and propose memories with text directives. The context builder lists the agent's tools and this syntax in every prompt:
+
+```text
+TOOL: read_project_file({"file_path": "src/app.py", "max_lines": 200})
+TOOL: git_diff()
+MEMORY: {"scope": "project", "key": "db_engine", "content": "Uses MySQL 8", "importance": 0.8}
+```
+
+- Arguments are parsed as real JSON and checked against the tool's schema. Malformed calls are reported back to the model instead of running with empty arguments.
+- Tool results go back to the model for another turn, up to `MAX_TOOL_ROUNDS` turns (default 3).
+- Memory writes follow the agent's `memory_policy`: `write: false` blocks them, and `write_scopes` defaults to `["agent", "project"]`, so agents cannot write global memory unless you allow it.
+- Memory in the prompt is limited to items at or above `MEMORY_MIN_IMPORTANCE`, ranked by importance, and trimmed to fit about 40% of the token budget. Decay deletes items below `MEMORY_EVICTION_THRESHOLD`.
+
+**Edge conditions** can use `results["node_key"]`, `last` (the previous node's output), `task`, comparisons, `and`/`or`/`not`, `in`, `len()`, and `.lower()`/`.get()`-style methods. For example: `"'approved' in last.lower()"`. Conditional edges are checked in order; a node's single unconditional edge is the default; if nothing matches, the run ends.
+
+**Tool nodes** in workflows run a fixed tool chosen by the workflow author: `config_override = {"tool": "git_diff", "args": {}}`.
+
+---
+
 ## 🧪 Running Tests
 
 ```bash
@@ -188,7 +209,7 @@ pytest -v
 
 Covers: background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations.
 
-**32 tests, ~1.6s.**
+**57 tests, ~2.5s.**
 
 ---
 

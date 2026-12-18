@@ -6,6 +6,18 @@ from app.models.conversations import Conversation, Message
 from app.services.memory_manager import MemoryManager
 from app.services.settings_service import SettingsService
 from app.core.config import settings
+from app.runtime.tools.builtin import BUILTIN_TOOL_MAP
+
+# Share of the token budget that persistent memory may occupy in the prompt.
+MEMORY_BUDGET_SHARE = 0.4
+CHARS_PER_TOKEN = 4
+
+TOOL_INSTRUCTIONS = """To use a tool, write a line exactly like:
+TOOL: tool_name({"arg": "value"})
+Arguments must be a JSON object (use () for no arguments). Tool results are returned to you
+in a follow-up message; wait for them instead of guessing. To save a durable fact, write:
+MEMORY: {"scope": "agent" | "project", "key": "short_key", "content": "the fact", "importance": 0.0-1.0}"""
+
 
 class ExecutionContext:
     def __init__(
@@ -82,7 +94,16 @@ class ContextBuilder:
         memory_data = self.memory_manager.get_memory_for_context(
             scopes=read_scopes,
             agent_id=agent.id,
-            project_id=project_id
+            project_id=project_id,
+            min_importance=settings.MEMORY_MIN_IMPORTANCE
+        )
+
+        ctx_policy = agent_version.context_policy or {}
+        token_budget = int(ctx_policy.get(
+            "max_tokens", int(app_settings.get("DEFAULT_TOKEN_BUDGET", settings.DEFAULT_TOKEN_BUDGET))
+        ))
+        memory_data = self._fit_memory_to_budget(
+            memory_data, int(token_budget * MEMORY_BUDGET_SHARE * CHARS_PER_TOKEN)
         )
 
         # 3. Extract Expanded Project Workspace Context
@@ -138,27 +159,34 @@ class ContextBuilder:
             prompt_layers.append("\n=== RELEVANT PERSISTENT MEMORY ===")
             prompt_layers.extend(mem_lines)
 
-        # Add Conversation history if provided
+        # Add Conversation history if provided (most recent 10, oldest first)
         if conversation_id:
             msgs = self.db.query(Message).filter(
                 Message.conversation_id == conversation_id
-            ).order_by(Message.created_at.asc()).limit(10).all()
+            ).order_by(Message.created_at.desc()).limit(10).all()
+            msgs = list(reversed(msgs))
             if msgs:
                 prompt_layers.append("\n=== RECENT CONVERSATION HISTORY ===")
                 for m in msgs:
                     prompt_layers.append(f"{m.role.upper()}: {m.content}")
 
+        # 5. Tools the agent may request (allowed or reviewable), with call syntax
+        tool_pol = agent_version.tool_policy or {}
+        tools_allowed = self._visible_tools(tool_pol)
+        if tools_allowed:
+            review = set(tool_pol.get("requires_approval", []))
+            prompt_layers.append("\n=== AVAILABLE TOOLS ===")
+            for name in tools_allowed:
+                spec = BUILTIN_TOOL_MAP[name]
+                params = ", ".join(spec.get("input_schema", {}).get("properties", {}).keys())
+                note = " [requires human approval]" if name in review or "*" in review else ""
+                prompt_layers.append(f"- {name}({params}): {spec['description']}{note}")
+            prompt_layers.append(TOOL_INSTRUCTIONS)
+
         prompt_layers.append(f"\n=== CURRENT TASK ===")
         prompt_layers.append(task.strip())
 
         composed_prompt = "\n".join(prompt_layers)
-
-        # 5. Resolve Token Budget & Allowed Tools
-        ctx_policy = agent_version.context_policy or {}
-        token_budget = ctx_policy.get("max_tokens", int(app_settings.get("DEFAULT_TOKEN_BUDGET", 4096)))
-        
-        tool_pol = agent_version.tool_policy or {}
-        tools_allowed = tool_pol.get("allowed", [])
 
         return ExecutionContext(
             task=task,
@@ -171,3 +199,31 @@ class ContextBuilder:
             tools_allowed=tools_allowed,
             app_settings=app_settings
         )
+
+    @staticmethod
+    def _visible_tools(tool_policy: Dict[str, Any]) -> List[str]:
+        """Registered tools the policy lets the agent request (allowed or requires_approval, minus denied)."""
+        denied = set(tool_policy.get("denied", []))
+        if "*" in denied:
+            return []
+        wanted = set(tool_policy.get("allowed", [])) | set(tool_policy.get("requires_approval", []))
+        names = BUILTIN_TOOL_MAP.keys() if "*" in wanted else wanted
+        return sorted(n for n in names if n in BUILTIN_TOOL_MAP and n not in denied)
+
+    @staticmethod
+    def _fit_memory_to_budget(memory_data: Dict[str, List[Dict[str, Any]]], char_budget: int) -> Dict[str, List[Dict[str, Any]]]:
+        """Keep the most important memory items (across scopes) that fit within char_budget."""
+        ranked = sorted(
+            ((scope, item) for scope, items in memory_data.items() for item in items),
+            key=lambda pair: pair[1].get("importance", 0.0),
+            reverse=True,
+        )
+        kept: Dict[str, List[Dict[str, Any]]] = {scope: [] for scope in memory_data}
+        used = 0
+        for scope, item in ranked:
+            cost = len(item["key"]) + len(item["content"]) + 4
+            if used + cost > char_budget:
+                continue
+            kept[scope].append(item)
+            used += cost
+        return kept

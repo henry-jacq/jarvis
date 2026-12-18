@@ -112,7 +112,7 @@ class JobManager:
         self.db.add(attempt)
         
         job = self.db.query(Job).filter(Job.id == job_id).first()
-        if job:
+        if job and job.status != "CANCELLED":  # never resurrect a cancelled job
             job.attempts = attempt_number
             if status == "SUCCESS":
                 job.status = "COMPLETED"

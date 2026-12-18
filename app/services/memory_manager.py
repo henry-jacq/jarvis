@@ -2,6 +2,7 @@ from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 from app.models.memory import GlobalMemory, AgentMemory, ProjectMemory
 from app.schemas.memory import MemoryCandidateCreate
+from app.core.config import settings
 
 class MemoryManager:
     """
@@ -136,17 +137,25 @@ class MemoryManager:
 
         return results
 
-    def apply_memory_decay(self, decay_factor: float = 0.9) -> int:
+    def apply_memory_decay(self, decay_factor: float = 0.9, eviction_threshold: Optional[float] = None) -> int:
         """
-        Decays memory importance across records to support soft eviction/pruning.
-        Returns total records updated.
+        Decays memory importance across records and evicts (deletes) records whose
+        importance falls below `eviction_threshold` (default MEMORY_EVICTION_THRESHOLD).
+        Returns total records decayed (evicted records included).
         """
+        if not 0.0 < decay_factor <= 1.0:
+            raise ValueError("decay_factor must be in (0, 1].")
+        threshold = settings.MEMORY_EVICTION_THRESHOLD if eviction_threshold is None else eviction_threshold
+
         updated_count = 0
+        self.last_evicted_count = 0
         for model in [GlobalMemory, AgentMemory, ProjectMemory]:
-            records = self.db.query(model).all()
-            for rec in records:
-                rec.importance = round(rec.importance * decay_factor, 2)
+            for rec in self.db.query(model).all():
+                rec.importance = round(rec.importance * decay_factor, 4)
                 updated_count += 1
+                if rec.importance < threshold:
+                    self.db.delete(rec)
+                    self.last_evicted_count += 1
         self.db.commit()
         return updated_count
 

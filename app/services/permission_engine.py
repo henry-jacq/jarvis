@@ -30,19 +30,23 @@ class PermissionEngine:
         denied = tool_policy.get("denied", [])
         requires_approval = tool_policy.get("requires_approval", [])
 
-        decision = "ALLOW"
-        reason = "Tool request matches allowed agent policy."
-
-        # Hard Deny Check
+        # Zero-trust: a tool runs only if the policy names it (or "*") in `allowed`.
+        # Precedence: denied > requires_approval > allowed > default deny.
         if tool_name in denied or "*" in denied:
             decision = "DENY"
             reason = f"Tool '{tool_name}' is explicitly denied by agent security policy."
-        elif tool_name in requires_approval:
+        elif tool_name in requires_approval or "*" in requires_approval:
             decision = "REVIEW"
             reason = f"Tool '{tool_name}' requires human approval before execution."
-        elif allowed and (tool_name not in allowed and "*" not in allowed):
+        elif tool_name in allowed or "*" in allowed:
+            decision = "ALLOW"
+            reason = "Tool request matches allowed agent policy."
+        elif allowed:
             decision = "DENY"
             reason = f"Tool '{tool_name}' is not in allowed tools list {allowed}."
+        else:
+            decision = "DENY"
+            reason = "Agent policy allows no tools (default deny). Add the tool to tool_policy.allowed."
 
         if decision == "REVIEW" and execution_id:
             approval = ExecutionApprovalRequest(

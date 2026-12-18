@@ -6,16 +6,24 @@ def read_project_file(file_path: str, max_lines: int = 500) -> Dict[str, Any]:
     """
     Reads content from a project file safely.
     """
-    if not os.path.exists(file_path):
+    if not os.path.isfile(file_path):
         return {"status": "error", "error": f"File not found: {file_path}"}
+    max_lines = max(1, min(int(max_lines), 2000))
     try:
+        lines = []
+        truncated = False
         with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            lines = [f.readline() for _ in range(max_lines)]
+            for line in f:
+                if len(lines) >= max_lines:
+                    truncated = True
+                    break
+                lines.append(line)
         return {
             "status": "success",
             "file_path": file_path,
             "content": "".join(lines),
-            "lines_read": len(lines)
+            "lines_read": len(lines),
+            "truncated": truncated
         }
     except Exception as e:
         return {"status": "error", "error": str(e)}
@@ -26,7 +34,7 @@ def git_diff(repo_path: str = ".") -> Dict[str, Any]:
     """
     try:
         result = subprocess.run(
-            ["git", "diff"],
+            ["git", "--no-pager", "diff", "--no-ext-diff"],
             cwd=repo_path,
             capture_output=True,
             text=True,
@@ -44,7 +52,7 @@ def list_directory(dir_path: str = ".") -> Dict[str, Any]:
     """
     Lists entries in a directory.
     """
-    if not os.path.exists(dir_path):
+    if not os.path.isdir(dir_path):
         return {"status": "error", "error": f"Directory not found: {dir_path}"}
     try:
         entries = os.listdir(dir_path)
@@ -68,6 +76,7 @@ BUILTIN_TOOL_MAP = {
             },
             "required": ["file_path"]
         },
+        "path_args": ["file_path"],
         "risk_level": "LOW"
     },
     "git_diff": {
@@ -79,6 +88,7 @@ BUILTIN_TOOL_MAP = {
                 "repo_path": {"type": "string", "default": "."}
             }
         },
+        "path_args": ["repo_path"],
         "risk_level": "LOW"
     },
     "list_directory": {
@@ -90,6 +100,7 @@ BUILTIN_TOOL_MAP = {
                 "dir_path": {"type": "string", "default": "."}
             }
         },
+        "path_args": ["dir_path"],
         "risk_level": "LOW"
     }
 }

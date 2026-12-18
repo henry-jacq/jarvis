@@ -7,7 +7,9 @@ class AgentVersionBase(BaseModel):
     model_provider: str = "ollama"
     model_name: str = "llama3.2"
     temperature: float = 0.7
+    # Default-deny: list tools in "allowed" (or "*"); "requires_approval" gates a tool behind a human.
     tool_policy: Dict[str, Any] = {"allowed": [], "denied": []}
+    # Agent-proposed memories may only target "write_scopes" (default: agent, project).
     memory_policy: Dict[str, Any] = {"read_scopes": ["global", "agent", "project"], "write": True}
     context_policy: Dict[str, Any] = {"max_tokens": 4096}
     config: Optional[Dict[str, Any]] = None
