@@ -38,6 +38,10 @@ def git_diff(repo_path: str = ".") -> Dict[str, Any]:
             cwd=repo_path,
             capture_output=True,
             text=True,
+            # Diffs are UTF-8; the Windows default (cp1252) fails on some bytes
+            # and the decode error left stdout empty ("No changes detected.").
+            encoding="utf-8",
+            errors="replace",
             timeout=10
         )
         return {
