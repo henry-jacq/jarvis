@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from jarvis.engine.bootstrap import prepare_database
 from jarvis.kernel.db import get_db, make_engine
 from jarvis.service.app import app
+from jarvis.service.auth import service_token
 
 
 @pytest.fixture
@@ -26,7 +27,8 @@ def client(tmp_path: Path):
 
     app.dependency_overrides[get_db] = override
     try:
-        yield TestClient(app)  # no `with`: the lifespan's worker threads stay off
+        # No `with`: the lifespan's worker threads stay off.
+        yield TestClient(app, headers={"Authorization": f"Bearer {service_token()}"})
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

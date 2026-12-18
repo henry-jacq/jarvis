@@ -1,6 +1,8 @@
 """The `jarvis` command: one entry point for every part of Jarvis.
 
-    jarvis serve       run the engine service (REST API, embedded worker and scheduler)
+    jarvis serve       run the engine service (REST API, events, embedded worker and scheduler)
+    jarvis status      is the service running? show its counts
+    jarvis token       print the service token (for curl and other HTTP clients)
     jarvis desktop     open the Jarvis desktop app (Holodesk HUD)
     jarvis mcp         run the MCP server for Claude Desktop (stdio)
     jarvis worker      run an extra background worker process
@@ -33,6 +35,9 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", help="interface to bind (default: HOST from settings)")
     serve.add_argument("--port", type=int, help="port to listen on (default: PORT from settings)")
     serve.add_argument("--reload", action="store_true", help="restart when code changes (development)")
+
+    sub.add_parser("status", help="show whether the engine service is running, with its counts")
+    sub.add_parser("token", help="print the service token that REST and WebSocket clients present")
 
     sub.add_parser("desktop", help="open the Jarvis desktop HUD (run `jarvis desktop --help` for options)")
     sub.add_parser("mcp", help="run the MCP server for Claude Desktop over stdio")
@@ -82,16 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
 
     if args.command == "serve":
-        import uvicorn
+        return _serve(args)
 
-        from jarvis.kernel.config import settings
+    if args.command == "status":
+        return _status()
 
-        uvicorn.run(
-            "jarvis.service.app:app",
-            host=args.host or settings.HOST,
-            port=args.port or settings.PORT,
-            reload=args.reload,
-        )
+    if args.command == "token":
+        from jarvis.service.auth import service_token
+
+        print(service_token())
         return 0
 
     if args.command == "mcp":
@@ -107,6 +111,54 @@ def main(argv: list[str] | None = None) -> int:
         return _secrets(args)
 
     raise AssertionError(f"unhandled command {args.command!r}")  # argparse rejects unknown commands
+
+
+_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from jarvis.kernel.config import settings
+    from jarvis.service.lock import ServiceLock, read_service_info
+
+    host = args.host or settings.HOST
+    port = args.port or settings.PORT
+    lock = ServiceLock()
+    if not lock.acquire(host, port):
+        info = read_service_info() or {}
+        where = f" (pid {info['pid']} on {info.get('host')}:{info.get('port')})" if info.get("pid") else ""
+        print(f"Jarvis service is already running{where}.", file=sys.stderr)
+        return 1
+    if host not in _LOOPBACK:
+        print(f"Note: listening on {host}, reachable from other machines; requests still need the token.", file=sys.stderr)
+    try:
+        uvicorn.run("jarvis.service.app:app", host=host, port=port, reload=args.reload)
+    finally:
+        lock.release()
+    return 0
+
+
+def _status() -> int:
+    from jarvis.client import ApiError, JarvisClient, ServiceUnavailable
+
+    with JarvisClient() as client:
+        try:
+            health = client.health()
+        except (ServiceUnavailable, ApiError):
+            print(f"Jarvis service is not running (expected at {client.base_url}).")
+            return 1
+        print(f"Jarvis service {health.get('version', '?')} is running at {client.base_url} (pid {health.get('pid', '?')}).")
+        try:
+            status = client.status()
+        except ApiError as exc:
+            print(f"Counts unavailable: {exc.detail}")
+            return 1
+    workers = status.get("workers") or {}
+    print(f"  agents {status['agents']}, workflows {status['workflows']}, projects {status['projects']}")
+    print(f"  jobs {status['total_jobs']} ({status['pending_jobs']} pending), approvals waiting {status['pending_approvals']}")
+    print(f"  schedules active {status['active_schedules']}, worker processes {workers.get('active_count', 0)}")
+    return 0
 
 
 def _db(args: argparse.Namespace) -> int:

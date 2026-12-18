@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     LLM_PROVIDERS_JSON: Optional[str] = None
     
     # Server
-    HOST: str = "0.0.0.0"
+    HOST: str = "127.0.0.1"  # localhost only; every client also needs the service token
     PORT: int = 8000
 
     # Queue & Worker Settings

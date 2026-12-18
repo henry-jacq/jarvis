@@ -73,3 +73,26 @@ def test_db_upgrade_and_secrets(monkeypatch: pytest.MonkeyPatch, capsys: pytest.
     assert secrets.get_secret("GROQ_API_KEY") == "gk"
     assert env_file.read_text(encoding="utf-8") == "PORT=1\n"
     assert main(["secrets", "delete", "GROQ_API_KEY"]) == 0
+
+
+def test_serve_refuses_a_second_instance(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path) -> None:  # noqa: ANN001
+    import uvicorn
+
+    from jarvis.service.lock import ServiceLock
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
+    with ServiceLock(tmp_path) as held:
+        assert held.acquire("127.0.0.1", 8000)
+        assert main(["serve"]) == 1
+    assert "already running" in capsys.readouterr().err
+
+
+def test_status_and_token(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr("jarvis.client.default_base_url", lambda: "http://127.0.0.1:9")
+    assert main(["status"]) == 1
+    assert "not running" in capsys.readouterr().out
+
+    monkeypatch.setenv("JARVIS_SERVICE_TOKEN", "abc123")
+    assert main(["token"]) == 0
+    assert capsys.readouterr().out.strip() == "abc123"

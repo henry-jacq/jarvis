@@ -152,3 +152,55 @@ The service attaches its event loop to the engine bus at start-up. Processes wit
 - 8 new tests cover the job lifecycle and execution steps as events, memory counts, nothing published after a rollback, quiet dropping without a loop, `NotFound`, and the REST endpoints end to end against a temporary SQLite database (agents, 404s, running a task with the mock provider, jobs, projects, settings, memory, LLM, queue and audit).
 - 9 more tests run the MCP tools against a temporary database. A side-by-side run of the old and new MCP server on the same seeded database gave identical output for 25 calls.
 - 229 tests pass.
+
+## Step 4: engine service
+
+`jarvis serve` is now the one engine host that every other part of Jarvis can talk to, safely and live.
+
+**Live events.** `/api/v1/events` is a WebSocket that streams the engine bus:
+- Each message is `{"type": <event class>, "data": <fields>}`. `event_to_json` and `event_from_json` in `jarvis.kernel.events` encode and decode them, and only event types defined in that module decode.
+- `?after=<event id>` first replays the bus history after that event (the whole history if the id is missing or unknown), then streams live. Subscribing and taking the snapshot happen without an await in between, so nothing is missed or sent twice.
+- Each client has a bounded queue (1,000 events). A client that falls that far behind is closed with code 1013 instead of slowing the bus.
+
+**Localhost and a token.**
+- The service binds to `127.0.0.1` by default.
+- Every API route except `/`, `/health` and the docs needs `Authorization: Bearer <token>`. The WebSocket also accepts `?token=` and refuses a bad token with code 1008.
+- The token is created on first start with `secrets.token_urlsafe(32)` and kept in the OS keyring as `SERVICE_TOKEN`. `JARVIS_SERVICE_TOKEN` overrides it for CI, and the comparison is constant-time.
+- `jarvis token` prints it for curl and other HTTP clients: ``curl -H "Authorization: Bearer $(uv run jarvis token)" http://localhost:8000/api/v1/agents``.
+
+**One instance per user.**
+- `jarvis serve` takes an OS lock on `JARVIS_HOME\service.lock` (msvcrt on Windows, fcntl elsewhere) and writes `{pid, host, port}` to `service.json`.
+- A second `jarvis serve` prints `Jarvis service is already running (pid … on host:port).` and exits with code 1.
+- If the service is killed, the OS releases the lock. A leftover `service.json` is then ignored, because readers check that the lock is actually held.
+- Binding a non-loopback host prints a one-line note.
+
+**`jarvis.client`.**
+- `JarvisClient` is a typed client over httpx that returns the engine's own Pydantic schemas. It finds the service through `service.json` (or the HOST and PORT settings) and the token through the keyring.
+- `client.events(after=...)` is an async iterator of typed kernel events. It reconnects with exponential backoff from the last event it received and raises `Unauthorized` if the token is refused.
+- `ensure_service()` starts `jarvis serve` in the background if `/health` doesn't answer: no console window on Windows, output to `JARVIS_HOME\logs\service.log`.
+- `jarvis status` reports health and counts through the client; it is backed by the new `/api/v1/status` route (`Jarvis.status()`).
+
+**Behaviour changes to know about:**
+- **REST needs the token.** Scripts and tools that called the API without it now get 401. The MCP server is not affected yet: it still calls the facade in-process until step 5.
+- **This repo's `.env` sets `HOST=0.0.0.0`,** which overrides the new default. The service therefore still listens on every interface, now behind the token, and `jarvis serve` prints a note. Remove the line, or set `HOST=127.0.0.1`, for localhost only. `.env.example` now says `127.0.0.1`.
+- **The interactive `/docs` page doesn't send the token,** so authenticated calls from it fail; use curl or the client.
+- **Out-of-process workers don't stream their events.** Workers started with `jarvis worker`, or spawned by the MCP server, run in other processes, so their events don't reach the stream; the embedded worker's events do. Their rows are still recorded as before.
+- **`JobUpdate` can repeat.** A job commits several times while it runs, so a client may see the same state more than once; treat it as idempotent.
+
+**Tests:** 16 new tests cover:
+- auth (401 without the token or with a wrong one; `/health` open), and the token being generated once and kept in the keyring;
+- the event codec, including rejecting unknown types;
+- the WebSocket: a refused token, replay after a cursor, and live delivery of a `JobUpdate` after a commit;
+- the lock, including a leftover `service.json`;
+- the client against a real service on a loopback port: typed calls, 401 and 404 errors, an unreachable service, the event stream with its cursor and a refused token;
+- `ensure_service` with the spawn faked;
+- `jarvis serve` refusing a second instance, `jarvis status` and `jarvis token`.
+
+245 tests pass.
+
+Checked by hand against a scratch home on port 8766:
+- `/health` answers without a token; `/api/v1/agents` gives 401 without the token and 200 with it.
+- `service.json` holds only the pid, host and port.
+- A second `jarvis serve` exits with code 1 and the one-line message.
+- A `JarvisClient.events()` stream received `JobUpdate` (queued, then running) after a job was submitted over REST.
+- The log showed no errors.

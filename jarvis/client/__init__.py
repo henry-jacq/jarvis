@@ -1,0 +1,396 @@
+"""A typed Python client for the Jarvis engine service.
+
+    from jarvis.client import JarvisClient, ensure_service
+
+    ensure_service()                       # start `jarvis serve` in the background if needed
+    with JarvisClient() as client:         # finds the service and its token by itself
+        agent = client.list_agents()[0]
+        run = client.run_task("Summarise the repo", agent_id=agent.id)
+
+    async for event in client.events():    # typed kernel events, reconnecting with a replay cursor
+        ...
+
+The service's address comes from `JARVIS_HOME/service.json` (written by `jarvis serve`),
+falling back to the HOST and PORT settings; the token comes from the OS keyring (or
+`JARVIS_SERVICE_TOKEN`). Responses are the engine's own Pydantic schemas.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import AsyncIterator
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel, TypeAdapter
+
+from jarvis.engine.schemas.agent import AgentCreate, AgentResponse, AgentVersionCreate, AgentVersionResponse
+from jarvis.engine.schemas.execution import ApprovalRequestResponse, ExecutionEventResponse, ExecutionResponse
+from jarvis.engine.schemas.job import JobAttemptResponse, JobCreate, JobResponse
+from jarvis.engine.schemas.memory import MemoryCandidateCreate
+from jarvis.engine.schemas.project import ProjectCreate, ProjectResponse
+from jarvis.engine.schemas.schedule import ScheduleCreate, ScheduleResponse
+from jarvis.engine.schemas.setting import AppSettingCreate, AppSettingResponse
+from jarvis.engine.schemas.workflow import WorkflowCreate, WorkflowResponse
+from jarvis.kernel.config import jarvis_home, settings
+from jarvis.kernel.events import Event, event_from_json
+
+__all__ = [
+    "ApiError",
+    "JarvisClient",
+    "ServiceUnavailable",
+    "Unauthorized",
+    "default_base_url",
+    "ensure_service",
+]
+
+M = TypeVar("M", bound=BaseModel)
+
+API = "/api/v1"
+_WILDCARD_HOSTS = {"", "0.0.0.0", "::", "[::]"}
+
+
+class ApiError(RuntimeError):
+    """The service answered with an error status."""
+
+    def __init__(self, status_code: int, detail: Any) -> None:
+        super().__init__(f"{status_code}: {detail}")
+        self.status_code = status_code
+        self.detail = detail
+
+
+class Unauthorized(ApiError):
+    """The token is missing or wrong (or the WebSocket was refused for it)."""
+
+
+class ServiceUnavailable(RuntimeError):
+    """The service is not running and could not be started."""
+
+
+def default_base_url() -> str:
+    """Where the service listens: service.json if it is running, else the HOST/PORT settings."""
+    from jarvis.service.lock import read_service_info
+
+    info = read_service_info() or {}
+    host = str(info.get("host") or settings.HOST)
+    port = int(info.get("port") or settings.PORT)
+    if host in _WILDCARD_HOSTS:
+        host = "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{port}"
+
+
+def _default_token() -> str | None:
+    from jarvis.service.auth import service_token
+
+    return service_token(create=False)
+
+
+class JarvisClient:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        token: str | None = None,
+        *,
+        timeout: float = 30.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.base_url = (base_url or default_base_url()).rstrip("/")
+        self.token = token if token is not None else _default_token()
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        self._http = httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout, transport=transport)
+
+    # ── plumbing ────────────────────────────────────────────────────────────
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> JarvisClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def _call(self, method: str, path: str, **kwargs: Any) -> Any:
+        try:
+            response = self._http.request(method, path, **kwargs)
+        except httpx.TransportError as exc:
+            raise ServiceUnavailable(f"Jarvis service not reachable at {self.base_url}: {exc}") from exc
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("detail", response.text)
+            except ValueError:
+                detail = response.text
+            error = Unauthorized if response.status_code == 401 else ApiError
+            raise error(response.status_code, detail)
+        return response.json()
+
+    def _get(self, path: str, **params: Any) -> Any:
+        return self._call("GET", API + path, params={k: v for k, v in params.items() if v is not None})
+
+    def _post(self, path: str, body: BaseModel | dict[str, Any] | None = None) -> Any:
+        if isinstance(body, BaseModel):
+            body = body.model_dump(mode="json", exclude_unset=True)
+        return self._call("POST", API + path, json=body)
+
+    @staticmethod
+    def _one(model: type[M], data: Any) -> M:
+        return model.model_validate(data)
+
+    @staticmethod
+    def _many(model: type[M], data: Any) -> list[M]:
+        return TypeAdapter(list[model]).validate_python(data)  # type: ignore[valid-type]
+
+    # ── system ──────────────────────────────────────────────────────────────
+
+    def health(self) -> dict[str, Any]:
+        """{"status": "ok", "version", "pid"}; needs no token."""
+        return self._call("GET", "/health")
+
+    def status(self) -> dict[str, Any]:
+        return self._get("/status")
+
+    def llm_providers(self) -> dict[str, Any]:
+        return self._get("/llm/providers")
+
+    # ── agents and executions ───────────────────────────────────────────────
+
+    def list_agents(self) -> list[AgentResponse]:
+        return self._many(AgentResponse, self._get("/agents"))
+
+    def get_agent(self, agent_id: str) -> AgentResponse:
+        return self._one(AgentResponse, self._get(f"/agents/{agent_id}"))
+
+    def create_agent(self, payload: AgentCreate) -> AgentResponse:
+        return self._one(AgentResponse, self._post("/agents", payload))
+
+    def publish_agent_version(self, agent_id: str, payload: AgentVersionCreate) -> AgentVersionResponse:
+        return self._one(AgentVersionResponse, self._post(f"/agents/{agent_id}/versions", payload))
+
+    def run_task(
+        self,
+        task: str,
+        agent_id: str,
+        project_id: str | None = None,
+        override_config: dict[str, Any] | None = None,
+    ) -> ExecutionResponse:
+        body = {"task": task, "agent_id": agent_id, "project_id": project_id, "override_config": override_config}
+        return self._one(ExecutionResponse, self._post("/executions/submit", body))
+
+    def list_executions(self) -> list[ExecutionResponse]:
+        return self._many(ExecutionResponse, self._get("/executions"))
+
+    def get_execution(self, execution_id: str) -> ExecutionResponse:
+        return self._one(ExecutionResponse, self._get(f"/executions/{execution_id}"))
+
+    def execution_events(self, execution_id: str) -> list[ExecutionEventResponse]:
+        return self._many(ExecutionEventResponse, self._get(f"/executions/{execution_id}/events"))
+
+    # ── workflows and approvals ─────────────────────────────────────────────
+
+    def list_workflows(self) -> list[WorkflowResponse]:
+        return self._many(WorkflowResponse, self._get("/workflows"))
+
+    def get_workflow(self, workflow_id: str) -> WorkflowResponse:
+        return self._one(WorkflowResponse, self._get(f"/workflows/{workflow_id}"))
+
+    def create_workflow(self, payload: WorkflowCreate) -> WorkflowResponse:
+        return self._one(WorkflowResponse, self._post("/workflows", payload))
+
+    def run_workflow(
+        self,
+        workflow_id: str,
+        task: str,
+        project_id: str | None = None,
+        override_config: dict[str, Any] | None = None,
+    ) -> ExecutionResponse:
+        body = {"workflow_id": workflow_id, "task": task, "project_id": project_id, "override_config": override_config}
+        return self._one(ExecutionResponse, self._post("/workflows/submit", body))
+
+    def pending_approvals(self) -> list[ApprovalRequestResponse]:
+        return self._many(ApprovalRequestResponse, self._get("/executions/approvals/pending"))
+
+    def decide_approval(
+        self, execution_id: str, approval_id: str, decision: str, feedback: str | None = None
+    ) -> ExecutionResponse:
+        body = {"decision": decision, "feedback": feedback}
+        path = f"/executions/{execution_id}/approvals/{approval_id}/decision"
+        return self._one(ExecutionResponse, self._post(path, body))
+
+    # ── projects, jobs, schedules ───────────────────────────────────────────
+
+    def list_projects(self) -> list[ProjectResponse]:
+        return self._many(ProjectResponse, self._get("/projects"))
+
+    def get_project(self, project_id: str) -> ProjectResponse:
+        return self._one(ProjectResponse, self._get(f"/projects/{project_id}"))
+
+    def create_project(self, payload: ProjectCreate) -> ProjectResponse:
+        return self._one(ProjectResponse, self._post("/projects", payload))
+
+    def add_project_task(self, project_id: str, task: dict[str, Any]) -> ProjectResponse:
+        return self._one(ProjectResponse, self._post(f"/projects/{project_id}/tasks", task))
+
+    def submit_job(self, payload: JobCreate) -> JobResponse:
+        return self._one(JobResponse, self._post("/jobs/submit", payload))
+
+    def list_jobs(self) -> list[JobResponse]:
+        return self._many(JobResponse, self._get("/jobs"))
+
+    def get_job(self, job_id: str) -> JobResponse:
+        return self._one(JobResponse, self._get(f"/jobs/{job_id}"))
+
+    def job_attempts(self, job_id: str) -> list[JobAttemptResponse]:
+        return self._many(JobAttemptResponse, self._get(f"/jobs/{job_id}/attempts"))
+
+    def cancel_job(self, job_id: str) -> JobResponse:
+        return self._one(JobResponse, self._post(f"/jobs/{job_id}/cancel"))
+
+    def list_schedules(self) -> list[ScheduleResponse]:
+        return self._many(ScheduleResponse, self._get("/schedules"))
+
+    def create_schedule(self, payload: ScheduleCreate) -> ScheduleResponse:
+        return self._one(ScheduleResponse, self._post("/schedules", payload))
+
+    def evaluate_schedules(self) -> list[dict[str, Any]]:
+        return self._post("/schedules/evaluate")["triggered_jobs"]
+
+    # ── memory, settings, audit ─────────────────────────────────────────────
+
+    def memory_context(
+        self,
+        scopes: list[str] | tuple[str, ...] = ("global", "agent", "project"),
+        agent_id: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        return self._get("/memory/context", scopes=",".join(scopes), agent_id=agent_id, project_id=project_id)
+
+    def propose_memory(self, candidate: MemoryCandidateCreate) -> dict[str, Any]:
+        return self._post("/memory/candidate", candidate)
+
+    def list_settings(self, category: str | None = None) -> list[AppSettingResponse]:
+        return self._many(AppSettingResponse, self._get("/settings", category=category))
+
+    def get_setting(self, key: str) -> AppSettingResponse:
+        return self._one(AppSettingResponse, self._get(f"/settings/{key}"))
+
+    def set_setting(self, payload: AppSettingCreate) -> AppSettingResponse:
+        return self._one(AppSettingResponse, self._post("/settings", payload))
+
+    def audit_events(
+        self,
+        action: str | None = None,
+        decision: str | None = None,
+        execution_id: str | None = None,
+        project_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        return self._get(
+            "/audit", action=action, decision=decision, execution_id=execution_id, project_id=project_id, limit=limit
+        )
+
+    # ── live events ─────────────────────────────────────────────────────────
+
+    def events_url(self, after: str | None = None) -> str:
+        url = "ws" + self.base_url.removeprefix("http") + API + "/events"
+        return f"{url}?after={after}" if after else url
+
+    async def events(
+        self,
+        after: str | None = None,
+        *,
+        reconnect: bool = True,
+        retry_delay: float = 1.0,
+        max_retry_delay: float = 30.0,
+    ) -> AsyncIterator[Event]:
+        """Yield typed kernel events as the service publishes them.
+
+        Starts with the service's replay history after `after` (all of it if None). When the
+        connection drops, it reconnects from the last event received, so nothing is missed
+        while the service keeps it in history. A refused token raises `Unauthorized`.
+        """
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        cursor, delay = after, retry_delay
+        while True:
+            try:
+                async with connect(self.events_url(cursor), additional_headers=headers) as socket:
+                    delay = retry_delay
+                    async for raw in socket:
+                        event = event_from_json(json.loads(raw))
+                        cursor = event.id
+                        yield event
+                    if socket.close_code == 1008:
+                        raise Unauthorized(401, "The service refused the token.")
+            except InvalidStatus as exc:  # refused during the handshake
+                status = exc.response.status_code
+                if status in (401, 403):
+                    raise Unauthorized(401, "The service refused the token.") from exc
+                if not reconnect:
+                    raise ServiceUnavailable(f"Event stream refused with HTTP {status}") from exc
+            except (OSError, ConnectionClosed) as exc:
+                if isinstance(exc, ConnectionClosed) and exc.rcvd and exc.rcvd.code == 1008:
+                    raise Unauthorized(401, "The service refused the token.") from exc
+                if not reconnect:
+                    raise ServiceUnavailable(f"Event stream lost: {exc}") from exc
+            if not reconnect:
+                return
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, max_retry_delay)
+
+
+# ── starting the service ────────────────────────────────────────────────────
+
+
+def _healthy(base_url: str) -> bool:
+    try:
+        return httpx.get(base_url + "/health", timeout=1.0).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _spawn_service() -> subprocess.Popen[bytes]:
+    """Start `jarvis serve` detached: no console window, output to JARVIS_HOME/logs/service.log."""
+    logs = jarvis_home() / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    log = open(logs / "service.log", "ab")  # noqa: SIM115  (handed to the child)
+    kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT, "close_fds": True}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        return subprocess.Popen([sys.executable, "-m", "jarvis", "serve"], env=os.environ.copy(), **kwargs)
+    finally:
+        log.close()
+
+
+def ensure_service(timeout: float = 30.0, base_url: str | None = None) -> str:
+    """Make sure the service answers /health, starting it in the background if needed.
+
+    Returns the base URL. Raises `ServiceUnavailable` if it isn't healthy within `timeout`.
+    """
+    url = (base_url or default_base_url()).rstrip("/")
+    if _healthy(url):
+        return url
+    process = _spawn_service()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if base_url is None:
+            url = default_base_url().rstrip("/")  # the new service records its address in service.json
+        if _healthy(url):
+            return url
+        if process.poll() is not None and not _healthy(url):
+            raise ServiceUnavailable(
+                f"`jarvis serve` exited with code {process.returncode}; see {jarvis_home() / 'logs' / 'service.log'}"
+            )
+        time.sleep(0.25)
+    raise ServiceUnavailable(f"Jarvis service did not become healthy at {url} within {timeout:.0f}s")

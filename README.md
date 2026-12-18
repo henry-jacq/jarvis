@@ -10,7 +10,8 @@ The same codebase holds the **Jarvis desktop app** (`jarvis desktop`), a hologra
 jarvis/
   kernel/    configuration, database, typed events and the event bus
   engine/    agents, workflows, LLM providers, tools, policy, memory, jobs, models and schemas
-  service/   the engine service: REST API, embedded worker and scheduler   (jarvis serve)
+  service/   the engine service: REST API, event stream, worker, scheduler (jarvis serve)
+  client/    typed Python client for the service, and ensure_service()
   mcp/       MCP server for Claude Desktop                                (jarvis mcp)
   desktop/   the desktop HUD                                              (jarvis desktop)
   cli/       the `jarvis` command
@@ -101,9 +102,30 @@ uv run jarvis db revision -m "add x"   # development: generate a migration after
 
 ### 4. Run the API Server
 ```bash
-uv run jarvis serve
+uv run jarvis serve      # one instance per user; a second one refuses to start
+uv run jarvis status     # is it running? agents, jobs, approvals, workers
 ```
 API docs available at [http://localhost:8000/docs](http://localhost:8000/docs).
+
+**Localhost and a token.** The service listens on `127.0.0.1` by default. Every API route, except `/`, `/health` and the docs, needs the service token, which is generated on first start and kept in the OS keyring (`JARVIS_SERVICE_TOKEN` overrides it for CI):
+```bash
+curl -H "Authorization: Bearer $(uv run jarvis token)" http://localhost:8000/api/v1/agents
+```
+The interactive docs page does not send the token yet, so try authenticated calls from curl or the Python client.
+
+**Live events.** `ws://localhost:8000/api/v1/events` streams engine events (job updates, execution steps, approvals, schedules, memory changes) as `{"type": ..., "data": ...}` JSON. Pass `?after=<event id>` to replay what you missed; the token goes in the `Authorization` header or `?token=`.
+
+**From Python:**
+```python
+from jarvis.client import JarvisClient, ensure_service
+
+ensure_service()                      # starts `jarvis serve` in the background if needed
+with JarvisClient() as jarvis:        # finds the address (service.json) and the token (keyring)
+    print(jarvis.status())
+
+async for event in JarvisClient().events():
+    print(event)                      # typed events: JobUpdate, ExecutionUpdated, ApprovalRequested, ...
+```
 
 > **Note:** You no longer need to manually start a background worker. Workers are spawned automatically when a background job is submitted via MCP or the REST API. To start one manually anyway:
 > ```bash
@@ -296,15 +318,15 @@ After editing a shader, run `uv run python scripts/build_shaders.py`; a test fai
 uv run pytest
 ```
 
-Tests mirror the package: `tests/kernel/`, `tests/engine/`, `tests/service/`, `tests/mcp/`, `tests/desktop/`, plus `tests/test_cli.py`.
+Tests mirror the package: `tests/kernel/`, `tests/engine/`, `tests/service/`, `tests/client/`, `tests/mcp/`, `tests/desktop/`, plus `tests/test_cli.py`.
 
 **Engine (`tests/engine/`, 66 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools, domain events, and migrations that match the models exactly and adopt pre-migration databases.
 
 **Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 142 tests):** event bus (including publishing from worker threads), configuration sources and the app-data folder, SQLite pragmas, keyring secrets, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
 
-**Service, MCP and CLI (21 tests):** the REST endpoints end to end, the MCP tools against a temporary database, command dispatch, and the `db` and `secrets` commands.
+**Service, client, MCP and CLI (37 tests):** the REST endpoints end to end, token auth, the event stream (replay and live domain events), the single-instance lock, the Python client against a real service on a loopback port, the MCP tools against a temporary database, command dispatch, and the `db`, `secrets`, `serve`, `status` and `token` commands.
 
-**229 tests, ~8s.**
+**245 tests, ~11s.**
 
 ---
 

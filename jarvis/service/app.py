@@ -1,7 +1,8 @@
+import os
 import threading
 import time
 import logging
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 
@@ -11,6 +12,8 @@ from jarvis.engine import domain_events
 from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.facade import NotFound
 from jarvis.service.api.v1.router import api_v1_router
+from jarvis.service.api.v1.events import router as events_router
+from jarvis.service.auth import require_token, service_token
 from jarvis.engine.tools.tool_registry import ToolRegistry
 from jarvis.engine.jobs.scheduler_service import SchedulerService
 from jarvis.engine.jobs.worker import WorkerEngine
@@ -59,6 +62,9 @@ async def lifespan(app: FastAPI):
 
     # Domain events from request and worker threads are delivered on this loop.
     domain_events.bus.attach_loop()
+
+    # Create the service token on first run, so clients can read it from the keyring.
+    service_token()
     
     # 2. Register builtin safe tools into DB registry
     db = SessionLocal()
@@ -102,4 +108,13 @@ def root():
         "docs_url": "/docs"
     }
 
-app.include_router(api_v1_router, prefix=settings.API_V1_STR)
+
+@app.get("/health")
+def health():
+    """Open (no token): lets clients find out whether the service is up."""
+    return {"status": "ok", "version": settings.VERSION, "pid": os.getpid()}
+
+
+# Every API route needs the service token; the WebSocket route checks it itself.
+app.include_router(api_v1_router, prefix=settings.API_V1_STR, dependencies=[Depends(require_token)])
+app.include_router(events_router, prefix=settings.API_V1_STR)

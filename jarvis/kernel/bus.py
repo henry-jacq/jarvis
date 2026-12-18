@@ -80,6 +80,11 @@ class EventBus:
         """Tie the bus to the event loop that runs it, so other threads can publish."""
         self._loop = loop or asyncio.get_running_loop()
 
+    def ensure_loop(self) -> None:
+        """Attach the running loop unless a live one is attached already."""
+        if self._loop is None or self._loop.is_closed() or not self._loop.is_running():
+            self.attach_loop()
+
     def detach_loop(self) -> None:
         self._loop = None
 

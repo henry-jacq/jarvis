@@ -211,3 +211,36 @@ class MemoryChanged(Event):
     added: int = 0
     updated: int = 0
     removed: int = 0
+
+
+# --- Wire format ---------------------------------------------------------------
+# The service streams events as {"type": <class name>, "data": <fields>} and clients
+# rebuild the same typed events. Only event types defined in this module decode.
+
+
+def _event_types() -> dict[str, type[Event]]:
+    found: dict[str, type[Event]] = {}
+    pending = [Event]
+    while pending:
+        cls = pending.pop()
+        for sub in cls.__subclasses__():
+            pending.append(sub)
+            if sub.__module__ == __name__:
+                found[sub.__name__] = sub
+    return found
+
+
+def event_to_json(event: Event) -> dict[str, object]:
+    return {"type": type(event).__name__, "data": event.model_dump(mode="json")}
+
+
+def event_from_json(envelope: dict[str, object]) -> Event:
+    """Rebuild a typed event; raises ValueError for unknown types or invalid fields."""
+    name = envelope.get("type")
+    cls = _event_types().get(name) if isinstance(name, str) else None
+    if cls is None:
+        raise ValueError(f"Unknown event type {name!r}")
+    data = envelope.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("Event data must be an object")
+    return cls.model_validate(data)

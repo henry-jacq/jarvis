@@ -24,6 +24,7 @@ dependencies = [
     "qasync>=0.27",
     "alembic>=1.13",
     "keyring>=25",
+    "websockets>=13",
 ]
 
 [project.scripts]

@@ -497,6 +497,7 @@ dependencies = [
     { name = "qasync" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -524,6 +525,7 @@ requires-dist = [
     { name = "qasync", specifier = ">=0.27" },
     { name = "sqlalchemy", specifier = ">=2.0.28" },
     { name = "uvicorn", specifier = ">=0.28.0" },
+    { name = "websockets", specifier = ">=13" },
 ]
 
 [package.metadata.requires-dev]
