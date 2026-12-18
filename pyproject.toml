@@ -13,9 +13,6 @@ dependencies = [
     "aiosqlite>=0.20.0",
     "pydantic>=2.9,<3",
     "pydantic-settings>=2.2.1",
-    "langgraph>=0.0.30",
-    "langchain-core>=0.1.30",
-    "langchain-community>=0.0.28",
     "httpx>=0.27.0",
     "python-dotenv>=1.0.1",
     "anthropic>=2.14.0", # used only by the "anthropic" LLM provider type
@@ -25,6 +22,8 @@ dependencies = [
     "alembic>=1.13",
     "keyring>=25",
     "websockets>=13",
+    "pydantic-ai-slim[anthropic,google,openai]>=2.82.0",
+    "httpx2>=2.18",
 ]
 
 [project.scripts]

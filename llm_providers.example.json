@@ -8,7 +8,8 @@
     },
     "lmstudio": {
       "type": "openai",
-      "base_url": "http://localhost:1234/v1"
+      "base_url": "http://localhost:1234/v1",
+      "options": { "native_tools": false }
     },
     "gpu-box": {
       "type": "ollama",

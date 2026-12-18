@@ -1,16 +1,38 @@
 """
-Core abstractions for pluggable LLM providers.
+Core abstractions for pluggable LLM providers, running on Pydantic AI.
 
-A provider *type* (e.g. "openai", "anthropic", "ollama") is a class that knows how
-to talk to one wire protocol. A provider *instance* is a named configuration of a
-type (e.g. "groq" = type "openai" + Groq's base URL + GROQ_API_KEY). Agents refer
-to provider instances by name via `AgentVersion.model_provider`.
+A provider *type* (e.g. "openai", "anthropic", "ollama") is a class that builds a
+Pydantic AI `Model` for one wire protocol. A provider *instance* is a named
+configuration of a type (e.g. "groq" = type "openai" + Groq's base URL + GROQ_API_KEY).
+Agents refer to provider instances by name via `AgentVersion.model_provider`.
+
+Built-in types implement `build_model()`; `generate()` (plain text) and `request()`
+(Pydantic AI messages, with native tool calling) come for free. A plugin type may
+instead override `generate()` alone: it then works for text but has no native tool
+calling, and agents using it fall back to text directives.
 """
-from abc import ABC, abstractmethod
+import asyncio
+import concurrent.futures
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, asdict
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, ClassVar, Coroutine, Dict, List, Optional, Sequence, TypeVar
 
-import httpx
+import httpx2
+from pydantic_ai.direct import model_request
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UserError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    TextPart,
+    UserPromptPart,
+)
+from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import ToolDefinition
+
+T = TypeVar("T")
 
 
 class LLMProviderError(Exception):
@@ -94,13 +116,57 @@ class LLMResponse:
         return data
 
 
-class LLMProvider(ABC):
-    """Base class for all provider types. Subclass, then register with `@register_provider_type`."""
+def run_sync(coro: Coroutine[Any, Any, T]) -> T:
+    """Run a coroutine from synchronous engine code (worker threads, sync endpoints)."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    # Called from inside an event loop: run on a private loop in another thread.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+def to_messages(request: LLMRequest) -> List[ModelMessage]:
+    """An LLMRequest (system prompt plus prompt or chat history) as Pydantic AI messages."""
+    messages: List[ModelMessage] = []
+    pending: list = [SystemPromptPart(request.system_prompt)] if request.system_prompt else []
+    for msg in request.chat_messages():
+        if msg.get("role") == "assistant":
+            if pending:
+                messages.append(ModelRequest(parts=pending))
+                pending = []
+            messages.append(ModelResponse(parts=[TextPart(msg.get("content", ""))]))
+        else:
+            pending.append(UserPromptPart(msg.get("content", "")))
+    if pending:
+        messages.append(ModelRequest(parts=pending))
+    return messages
+
+
+def response_text(response: ModelResponse) -> str:
+    return "".join(part.content for part in response.parts if isinstance(part, TextPart))
+
+
+def response_stop_reason(response: ModelResponse) -> Optional[str]:
+    """The provider's own stop reason ("stop", "end_turn", "STOP", ...), as before Pydantic AI."""
+    details = response.provider_details or {}
+    return details.get("finish_reason") or response.finish_reason
+
+
+class LLMProvider:
+    """Base class for all provider types. Subclass, then register with `@register_provider_type`.
+
+    Implement `build_model()` (preferred: native tool calling, fallback models) or
+    override `generate()` for a text-only provider.
+    """
 
     type_name: ClassVar[str] = ""
     # Defaults used when a provider instance of this type does not override them.
     default_base_url: ClassVar[Optional[str]] = None
     requires_api_key: ClassVar[bool] = False
+    # SDK retries per request; the registry's fallback provider handles what remains.
+    default_max_retries: ClassVar[int] = 0
 
     def __init__(self, config: ProviderConfig):
         self.config = config
@@ -112,11 +178,93 @@ class LLMProvider(ABC):
                 provider=config.name,
             )
 
-    @abstractmethod
+    # ── to implement ─────────────────────────────────────────────────────
+
+    def build_model(self, request: LLMRequest, http_client: httpx2.AsyncClient) -> Model:
+        """A Pydantic AI model for `request` (model name and settings baked in)."""
+        raise NotImplementedError
+
+    @property
+    def supports_native_tools(self) -> bool:
+        """True when this provider builds Pydantic AI models and native tools aren't turned off."""
+        return type(self).build_model is not LLMProvider.build_model and self.config.options.get("native_tools", True)
+
+    # ── generation ───────────────────────────────────────────────────────
+
     def generate(self, request: LLMRequest) -> LLMResponse:
-        ...
+        if type(self).build_model is LLMProvider.build_model:
+            raise LLMProviderError(
+                f"Provider type '{self.type_name}' implements neither build_model() nor generate().",
+                provider=self.config.name,
+            )
+        response = self.request(to_messages(request), request)
+        return self.to_llm_response(response, request)
+
+    def request(
+        self, messages: Sequence[ModelMessage], request: LLMRequest, tools: Sequence[ToolDefinition] = ()
+    ) -> ModelResponse:
+        """One model request with Pydantic AI messages and, optionally, native tool definitions."""
+        async def run() -> ModelResponse:
+            async with AsyncExitStack() as stack:
+                client = await stack.enter_async_context(self.http_client())
+                model = self.build_model(request, client)
+                return await model_request(
+                    model, list(messages), model_request_parameters=ModelRequestParameters(function_tools=list(tools))
+                )
+
+        try:
+            return run_sync(run())
+        except Exception as exc:  # noqa: BLE001 - every failure becomes an LLMProviderError
+            raise self.error(exc) from exc
+
+    def to_llm_response(self, response: ModelResponse, request: LLMRequest) -> LLMResponse:
+        return LLMResponse(
+            text=response_text(response),
+            provider=self.config.name,
+            model=response.model_name or self.resolve_model(request),
+            input_tokens=response.usage.input_tokens or 0,
+            output_tokens=response.usage.output_tokens or 0,
+            stop_reason=response_stop_reason(response),
+            raw={"provider_details": response.provider_details} if response.provider_details else None,
+        )
 
     # ── helpers ──────────────────────────────────────────────────────────
+
+    def http_client(self) -> httpx2.AsyncClient:
+        """A fresh HTTP client per request (each sync call runs its own event loop)."""
+        return httpx2.AsyncClient(timeout=self.config.timeout, headers=dict(self.config.headers))
+
+    def model_settings(self, request: LLMRequest) -> ModelSettings:
+        """Settings common to every provider type; subclasses add their own."""
+        settings: ModelSettings = {
+            "timeout": self.config.timeout,
+            "max_retries": int(self.config.options.get("max_retries", self.default_max_retries)),
+        }
+        if request.temperature is not None and self.config.options.get("send_temperature", True):
+            settings["temperature"] = request.temperature
+        if request.max_tokens:
+            settings["max_tokens"] = request.max_tokens
+        if request.stop:
+            settings["stop_sequences"] = list(request.stop)
+        if request.extra:
+            settings["extra_body"] = dict(request.extra)
+        return settings
+
+    def error(self, exc: BaseException) -> LLMProviderError:
+        """Map Pydantic AI, SDK and transport errors to LLMProviderError."""
+        name = self.config.name
+        if isinstance(exc, LLMProviderError):
+            return exc
+        if isinstance(exc, ModelHTTPError):
+            body = str(exc.body)[:500] if exc.body is not None else ""
+            return LLMProviderError(f"{name}: HTTP {exc.status_code} from {exc.model_name}: {body}",
+                                    provider=name, status_code=exc.status_code)
+        if isinstance(exc, (ModelAPIError, UserError)):
+            return LLMProviderError(f"{name}: {type(exc).__name__}: {exc}", provider=name)
+        if isinstance(exc, (httpx2.HTTPError, OSError, asyncio.TimeoutError)):
+            return LLMProviderError(f"{name}: request failed: {exc}", provider=name)
+        return LLMProviderError(f"{name}: {type(exc).__name__}: {exc}", provider=name,
+                                status_code=getattr(exc, "status_code", None))
 
     def resolve_model(self, request: LLMRequest) -> str:
         model = request.model or self.config.default_model
@@ -126,30 +274,3 @@ class LLMProvider(ABC):
                 provider=self.config.name,
             )
         return model
-
-    def _url(self, path: str) -> str:
-        if not self.config.base_url:
-            raise LLMProviderError(f"Provider '{self.config.name}' has no base_url.", provider=self.config.name)
-        return f"{self.config.base_url.rstrip('/')}/{path.lstrip('/')}"
-
-    def _post_json(self, path: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None,
-                   params: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-        url = self._url(path)
-        merged_headers = {"Content-Type": "application/json", **self.config.headers, **(headers or {})}
-        try:
-            with httpx.Client(timeout=self.config.timeout) as client:
-                resp = client.post(url, json=payload, headers=merged_headers, params=params)
-        except httpx.HTTPError as e:
-            raise LLMProviderError(f"{self.config.name}: request to {url} failed: {e}", provider=self.config.name) from e
-
-        if resp.status_code >= 400:
-            body = resp.text[:500]
-            raise LLMProviderError(
-                f"{self.config.name}: HTTP {resp.status_code} from {url}: {body}",
-                provider=self.config.name,
-                status_code=resp.status_code,
-            )
-        try:
-            return resp.json()
-        except ValueError as e:
-            raise LLMProviderError(f"{self.config.name}: invalid JSON response", provider=self.config.name) from e

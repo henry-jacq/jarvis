@@ -18,6 +18,12 @@ Arguments must be a JSON object (use () for no arguments). Tool results are retu
 in a follow-up message; wait for them instead of guessing. To save a durable fact, write:
 MEMORY: {"scope": "agent" | "project", "key": "short_key", "content": "the fact", "importance": 0.0-1.0}"""
 
+# For models with native tool calling: tools are passed as function definitions instead.
+NATIVE_TOOL_INSTRUCTIONS = """Call these tools through function calling when you need them; their results come back
+to you before you answer. Tools marked [requires human approval] pause the task until a person decides.
+To save a durable fact, write:
+MEMORY: {"scope": "agent" | "project", "key": "short_key", "content": "the fact", "importance": 0.0-1.0}"""
+
 
 class ExecutionContext:
     def __init__(
@@ -75,7 +81,8 @@ class ContextBuilder:
         agent_version: AgentVersion,
         project: Optional[Project] = None,
         conversation_id: Optional[str] = None,
-        override_config: Optional[Dict[str, Any]] = None
+        override_config: Optional[Dict[str, Any]] = None,
+        native_tools: bool = False,
     ) -> ExecutionContext:
         # 1. Fetch App Settings & Defaults
         settings_list = self.settings_service.list_settings()
@@ -181,7 +188,7 @@ class ContextBuilder:
                 params = ", ".join(spec.get("input_schema", {}).get("properties", {}).keys())
                 note = " [requires human approval]" if name in review or "*" in review else ""
                 prompt_layers.append(f"- {name}({params}): {spec['description']}{note}")
-            prompt_layers.append(TOOL_INSTRUCTIONS)
+            prompt_layers.append(NATIVE_TOOL_INSTRUCTIONS if native_tools else TOOL_INSTRUCTIONS)
 
         prompt_layers.append(f"\n=== CURRENT TASK ===")
         prompt_layers.append(task.strip())

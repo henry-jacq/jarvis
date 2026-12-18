@@ -55,9 +55,9 @@ Claude Desktop (MCP)          Client / REST API
    │                                       ├─ DB heartbeat every 10s
    └───────────────┬───────────────────────┘
                    │
-            LangGraph Harness
+         Agent tool loop (native tool calls)
                    │
-   Pluggable LLM Providers (Ollama / OpenAI-compatible / Anthropic / Gemini)
+   LLM Providers on Pydantic AI (Ollama / OpenAI-compatible / Anthropic / Gemini)
                    │
        Execution Results, Checkpoints & HITL Approvals
 ```
@@ -136,19 +136,21 @@ async for event in JarvisClient().events():
 
 ## 🧠 LLM Providers
 
-Every agent version names a provider in `model_provider` and a model in `model_name`. Calls go through the pluggable layer in `jarvis/engine/llm/`:
+Every agent version names a provider in `model_provider` and a model in `model_name`. Calls go through the provider registry in `jarvis/engine/llm/`, which runs every provider on [Pydantic AI](https://ai.pydantic.dev):
 
 | Type | Protocol | Built-in instances |
 |---|---|---|
-| `ollama` | Ollama `/api/chat` | `ollama` |
+| `ollama` | Ollama's OpenAI-compatible `/v1` API | `ollama` |
 | `openai` | OpenAI Chat Completions (any compatible server) | `openai`, `groq`, `openrouter`, `deepseek`, `mistral`, `together`, `xai`, `lmstudio` |
-| `anthropic` | Official `anthropic` SDK | `anthropic` |
-| `gemini` | Gemini `generateContent` | `gemini` |
+| `anthropic` | Anthropic Messages API | `anthropic` |
+| `gemini` | Google Gemini API | `gemini` |
 | `mock` | Offline, deterministic | `mock`, `test` |
 
-**Configure**: set keys in `.env` (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, …). To add endpoints or change defaults, copy `llm_providers.example.json` to `llm_providers.json`, or put the same JSON in `LLM_PROVIDERS_JSON`. Each entry takes `type`, `base_url`, `api_key_env`, `default_model`, `timeout`, `headers` and `options`. An entry that reuses a built-in name only overrides the fields it sets.
+**Configure**: store keys in the OS keyring with `jarvis secrets set OPENAI_API_KEY` (also `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, …). To add endpoints or change defaults, copy `llm_providers.example.json` to `llm_providers.json`, or put the same JSON in `LLM_PROVIDERS_JSON`. Each entry takes `type`, `base_url`, `api_key_env`, `default_model`, `timeout`, `headers` and `options`. An entry that reuses a built-in name only overrides the fields it sets.
 
-**Fallback**: by default, a failed provider call fails the execution. Set `LLM_FALLBACK_PROVIDER=mock` (or another provider name) to retry once on that provider instead. The result then carries `fallback_reason`, which is also recorded in the `llm_call_completed` execution event.
+**Tools**: agents whose provider supports it use native tool calling; every call still goes through the permission engine, and REVIEW pauses the execution for approval. Providers without tool support (or with `"native_tools": false` in their options) use `TOOL: name({...})` lines instead.
+
+**Fallback**: by default, a failed provider call fails the execution. Set `LLM_FALLBACK_PROVIDER=mock` (or another provider name) to retry on that provider instead (a Pydantic AI `FallbackModel`). The result then carries `fallback_reason`, which is also recorded in the `llm_call_completed` execution event.
 
 **Inspect**: `GET /api/v1/llm/providers` lists configured providers (keys redacted). `POST /api/v1/llm/providers/reload` re-reads the config.
 
@@ -320,13 +322,13 @@ uv run pytest
 
 Tests mirror the package: `tests/kernel/`, `tests/engine/`, `tests/service/`, `tests/client/`, `tests/mcp/`, `tests/desktop/`, plus `tests/test_cli.py`.
 
-**Engine (`tests/engine/`, 66 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools, domain events, and migrations that match the models exactly and adopt pre-migration databases.
+**Engine (`tests/engine/`, 79 tests):** LLM providers on Pydantic AI, native tool calling with deferred approval, fallback, background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools, domain events, and migrations that match the models exactly and adopt pre-migration databases.
 
 **Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 142 tests):** event bus (including publishing from worker threads), configuration sources and the app-data folder, SQLite pragmas, keyring secrets, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
 
 **Service, client, MCP and CLI (37 tests):** the REST endpoints end to end, token auth, the event stream (replay and live domain events), the single-instance lock, the Python client against a real service on a loopback port, the MCP tools against a temporary database, command dispatch, and the `db`, `secrets`, `serve`, `status` and `token` commands.
 
-**245 tests, ~11s.**
+**258 tests, ~19s.**
 
 ---
 

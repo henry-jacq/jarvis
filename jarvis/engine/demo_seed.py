@@ -84,14 +84,14 @@ def seed_demo_data():
                 repository="https://github.com/henry/jarvis",
                 structured_context={
                     "primary_language": "Python 3.11+",
-                    "architecture": "FastAPI + LangGraph + MySQL",
+                    "architecture": "FastAPI + Pydantic AI + SQLite",
                     "database_schema": "App Settings, Projects, Conversations, Agents, Memory, Executions, Generic Queue, Jobs",
                     "security_policy": "Zero-trust tool execution, Agents cannot directly access DB"
                 },
                 project_tasks=[
                     {"id": "t1", "title": "Implement App Settings Store", "status": "completed"},
                     {"id": "t2", "title": "Implement Generic Queue & Job Worker", "status": "completed"},
-                    {"id": "t3", "title": "Implement LangGraph Simple Agent Harness", "status": "completed"}
+                    {"id": "t3", "title": "Implement Simple Agent Harness", "status": "completed"}
                 ],
                 project_documents=[
                     {"id": "d1", "title": "Architecture Overview", "type": "markdown", "content": "Stateless Agents, Persistent Platform State."}

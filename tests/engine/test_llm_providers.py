@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 
 from jarvis.kernel.config import settings
@@ -11,6 +11,19 @@ from jarvis.engine.llm import (
     generate, get_provider, list_providers, register_provider, register_provider_type, reload_providers,
 )
 from jarvis.engine.llm.providers.anthropic_provider import AnthropicProvider
+
+
+def chat_completion(content="hi", model="m", prompt_tokens=1, completion_tokens=1, finish="stop", tool_calls=None):
+    """A complete OpenAI Chat Completions response body."""
+    message = {"role": "assistant", "content": content}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return {
+        "id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": model,
+        "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                  "total_tokens": prompt_tokens + completion_tokens},
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -27,19 +40,26 @@ def isolated_registry(monkeypatch):
 
 @pytest.fixture
 def http(monkeypatch):
-    """Route all provider HTTP calls through a MockTransport; returns the captured requests list."""
+    """Route all provider HTTP calls through a MockTransport; returns the captured requests list.
+
+    A response value may be a list, consumed one per request (for multi-turn tool loops).
+    """
     captured = []
     responses = {}
 
-    def handler(request: httpx.Request):
+    def handler(request: httpx2.Request):
         captured.append(request)
-        for fragment, (status, body) in responses.items():
+        for fragment, reply in responses.items():
             if fragment in str(request.url):
-                return httpx.Response(status, json=body)
-        return httpx.Response(404, json={"error": "no route"})
+                status, body = reply.pop(0) if isinstance(reply, list) else reply
+                return httpx2.Response(status, json=body)
+        return httpx2.Response(404, json={"error": "no route"})
 
-    real_client = httpx.Client
-    monkeypatch.setattr(llm.base.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    def mock_client(self):
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(handler), timeout=self.config.timeout,
+                                  headers=dict(self.config.headers))
+
+    monkeypatch.setattr(LLMProvider, "http_client", mock_client)
     return SimpleNamespace(captured=captured, responses=responses)
 
 
@@ -51,11 +71,7 @@ def test_mock_provider_and_legacy_facade():
 
 
 def test_openai_compatible_request_shape(http):
-    http.responses["/chat/completions"] = (200, {
-        "model": "llama-3.3-70b",
-        "choices": [{"message": {"content": "hi there"}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 12, "completion_tokens": 3},
-    })
+    http.responses["/chat/completions"] = (200, chat_completion("hi there", "llama-3.3-70b", 12, 3))
     register_provider(ProviderConfig(name="groq", type="openai", base_url="https://api.groq.com/openai/v1",
                                      api_key="sk-test", default_model="llama-3.3-70b"))
 
@@ -72,20 +88,19 @@ def test_openai_compatible_request_shape(http):
 
 
 def test_ollama_request_shape(http):
-    http.responses["/api/chat"] = (200, {
-        "model": "llama3.2", "message": {"role": "assistant", "content": "ok"},
-        "prompt_eval_count": 7, "eval_count": 2, "done_reason": "stop",
-    })
+    http.responses["/v1/chat/completions"] = (200, chat_completion("ok", "llama3.2", 7, 2))
     res = generate("ollama", LLMRequest(prompt="Hi", model="llama3.2", temperature=0.5, max_tokens=10), fallback="")
-    body = json.loads(http.captured[0].content)
-    assert body["options"] == {"temperature": 0.5, "num_predict": 10}
+    req = http.captured[0]
+    body = json.loads(req.content)
+    assert str(req.url) == f"{settings.OLLAMA_BASE_URL}/v1/chat/completions"  # Ollama's OpenAI-compatible API
+    assert (body["model"], body["temperature"], body["max_tokens"]) == ("llama3.2", 0.5, 10)
     assert body["stream"] is False
     assert (res.text, res.total_tokens) == ("ok", 9)
 
 
 def test_gemini_request_shape(http):
     http.responses[":generateContent"] = (200, {
-        "candidates": [{"content": {"parts": [{"text": "bonjour"}]}, "finishReason": "STOP"}],
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "bonjour"}]}, "finishReason": "STOP"}],
         "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 1},
     })
     register_provider(ProviderConfig(name="gemini", type="gemini", api_key="g-key", default_model="gemini-x"))
@@ -93,12 +108,12 @@ def test_gemini_request_shape(http):
     req = http.captured[0]
     assert req.url.path.endswith("/models/gemini-x:generateContent")
     assert req.headers["x-goog-api-key"] == "g-key"
-    assert json.loads(req.content)["systemInstruction"] == {"parts": [{"text": "French"}]}
-    assert res.text == "bonjour"
+    assert json.loads(req.content)["systemInstruction"]["parts"] == [{"text": "French"}]
+    assert (res.text, res.input_tokens, res.output_tokens, res.stop_reason) == ("bonjour", 4, 1, "STOP")
 
 
 def test_failure_falls_back_to_mock_and_is_marked(http):
-    http.responses["/api/chat"] = (500, {"error": "boom"})
+    http.responses["/v1/chat/completions"] = (500, {"error": "boom"})
     res = generate("ollama", LLMRequest(prompt="Hi", model="llama3.2"))
     assert res.provider == "mock"
     assert "HTTP 500" in res.fallback_reason
@@ -106,7 +121,7 @@ def test_failure_falls_back_to_mock_and_is_marked(http):
 
 def test_failure_raises_when_fallback_disabled(http, monkeypatch):
     monkeypatch.setattr(settings, "LLM_FALLBACK_PROVIDER", "")
-    http.responses["/api/chat"] = (500, {"error": "boom"})
+    http.responses["/v1/chat/completions"] = (500, {"error": "boom"})
     with pytest.raises(LLMProviderError) as exc:
         generate("ollama", LLMRequest(prompt="Hi", model="llama3.2"))
     assert exc.value.status_code == 500
@@ -148,27 +163,23 @@ def test_custom_provider_type_plugin():
     assert UnifiedLLMProvider(provider="my-echo").generate("abc")["text"] == "cba"
 
 
-def test_anthropic_provider_uses_sdk_params():
-    calls = {}
+def test_anthropic_provider_request_shape(http):
+    http.responses["/v1/messages"] = (200, {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+        "content": [{"type": "thinking", "thinking": "", "signature": "s"}, {"type": "text", "text": "Hello!"}],
+        "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 4},
+    })
+    register_provider(ProviderConfig(name="claude", type="anthropic", api_key="ak", default_model="claude-opus-5-5",
+                                     options={"effort": "high"}))
 
-    def create(**kwargs):
-        calls.update(kwargs)
-        return SimpleNamespace(
-            content=[SimpleNamespace(type="thinking", thinking=""), SimpleNamespace(type="text", text="Hello!")],
-            usage=SimpleNamespace(input_tokens=10, output_tokens=4),
-            model=kwargs["model"], stop_reason="end_turn",
-        )
+    res = generate("claude", LLMRequest(prompt="Hi", system_prompt="sys", temperature=0.7), fallback="")
 
-    fake = SimpleNamespace(messages=SimpleNamespace(create=create),
-                           beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
-    provider = AnthropicProvider(ProviderConfig(name="claude", type="anthropic", default_model="claude-opus-5-5",
-                                                options={"effort": "high"}), client=fake)
-
-    res = provider.generate(LLMRequest(prompt="Hi", system_prompt="sys", temperature=0.7))
-
-    assert calls["model"] == "claude-opus-5-5"
-    assert calls["system"] == "sys"
-    assert calls["output_config"] == {"effort": "high"}
-    assert "temperature" not in calls  # current Claude models reject sampling params
-    assert calls["fallbacks"] == "default" and calls["betas"] == ["server-side-fallback-2026-07-01"]
-    assert (res.text, res.input_tokens, res.output_tokens) == ("Hello!", 10, 4)
+    req = http.captured[0]
+    body = json.loads(req.content)
+    assert body["model"] == "claude-opus-5-5"
+    assert body["system"] == "sys"
+    assert body["output_config"]["effort"] == "high"
+    assert "temperature" not in body  # current Claude models reject sampling params
+    assert body["fallbacks"] == "default"
+    assert "server-side-fallback-2026-07-01" in req.headers["anthropic-beta"]
+    assert (res.text, res.input_tokens, res.output_tokens, res.stop_reason) == ("Hello!", 10, 4, "end_turn")

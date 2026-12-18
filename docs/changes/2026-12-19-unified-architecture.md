@@ -204,3 +204,53 @@ Checked by hand against a scratch home on port 8766:
 - A second `jarvis serve` exits with code 1 and the one-line message.
 - A `JarvisClient.events()` stream received `JobUpdate` (queued, then running) after a job was submitted over REST.
 - The log showed no errors.
+
+## Step 6: LLM on Pydantic AI
+
+Built in parallel with steps 3 to 5, on its own branch from step 2, then merged.
+
+Every LLM provider now runs on Pydantic AI, and LangGraph and LangChain are gone.
+
+**Providers.** The registry's public API is unchanged: `generate`, `LLMRequest`/`LLMResponse`, `get_provider`, `list_providers`, `reload_providers`, presets, `llm_providers.json` and `LLM_FALLBACK_PROVIDER`. Underneath, each provider type now builds a Pydantic AI model:
+
+| Type | Pydantic AI model |
+|---|---|
+| `openai` and the OpenAI-compatible presets | `OpenAIChatModel` |
+| `ollama` | `OpenAIChatModel` on Ollama's OpenAI-compatible `/v1` API |
+| `anthropic` | `AnthropicModel` (effort and the server-side refusal fallback kept) |
+| `gemini` | `GoogleModel` |
+| `mock` / `test` | `FunctionModel` (same deterministic text) |
+
+- API keys still come only from `jarvis.kernel.secrets`.
+- A plugin provider type that overrides only `generate()` still works, without native tools.
+
+**Native tool calling.**
+- When an agent has tools and its provider supports native tool calling, tools are sent as function definitions and come back as tool calls.
+- Each call goes through the permission engine as before: ALLOW runs the tool and DENY reports the denial back to the model. REVIEW creates the same `ExecutionApprovalRequest` and pauses the execution (`WAITING_FOR_APPROVAL`) until a person decides.
+- Malformed arguments are fed back as errors. `MAX_TOOL_ROUNDS` still bounds the loop.
+- Other providers, and any provider with `options.native_tools = false`, keep using `TOOL: name({...})` lines. `MEMORY:` lines work in both modes.
+- The `context_prepared` event records which mode ran (`tool_mode`).
+
+**Fallback.** The agent tool loop calls `llm.chat()`, which runs on a Pydantic AI `FallbackModel` when `LLM_FALLBACK_PROVIDER` is set. The reason for any fallback is recorded in `llm_call_completed`. An unknown or misconfigured provider falls back the same way.
+
+**Executor.** `SimpleAgentExecutor` is now a plain loop: call the model, run tools, feed results back. Its constructor, its methods and every execution event name are unchanged, so the facade needed no change.
+
+**Dependencies:**
+- Removed `langgraph`, `langchain-core` and `langchain-community`.
+- Added `pydantic-ai-slim[openai,anthropic,google]` and `httpx2`. `httpx2` is the HTTP client the official `openai`, `anthropic` and `google-genai` SDKs and Pydantic AI now use; it was checked to come from PyPI as their shared dependency.
+- The lockfile holds no `langchain*`, `langgraph` or `litellm` package.
+
+**Behaviour changes to know about:**
+- Ollama is reached through `<OLLAMA_BASE_URL>/v1`; the unused `model_options` option is gone.
+- SDK retries stay off for OpenAI-compatible, Ollama and Gemini providers; the fallback provider handles failures. Anthropic keeps two. Set `options.max_retries` to change this.
+- Agents with tools on a capable provider switch to native tool calling, and their prompt says so. Local models without tool support should set `"native_tools": false`, as the LM Studio example now does.
+- After a tool approval the execution completes without calling the model again, as before.
+
+**Tests:**
+- The provider tests now check the requests on the wire through a mock transport.
+- 13 new tests cover the native tool loop, deferred approval and approval, denial, bad arguments, round limits, `MEMORY:` lines with native tools, the directive path, the function definitions sent to OpenAI, and `FallbackModel` (an HTTP error and an unknown provider).
+- After merging with steps 3 and 4, 258 tests pass; none needs the network.
+
+Checked by hand on a scratch SQLite home:
+- An agent on the mock provider with a tool runs in native mode and completes.
+- An agent pointed at an unreachable Ollama falls back to mock, with the reason recorded.
