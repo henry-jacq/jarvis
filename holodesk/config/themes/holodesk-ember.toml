@@ -1,0 +1,55 @@
+# Holodesk Ember: an amber alternative, mainly to prove that swapping the theme
+# file restyles the whole HUD. Same tokens as holodesk-blue.toml.
+name = "Holodesk Ember"
+
+[color]
+background   = "#0D0805"
+panel        = "#1A0F07"
+panel_border = "#FF9F43"
+accent       = "#FF9F43"
+accent_glow  = "#FFC078"
+accent_soft  = "#7A4314"
+orb_core     = "#FF7A1A"
+text         = "#FFF1E0"
+text_dim     = "#C29A78"
+success      = "#8BE08B"
+warning      = "#FFD166"
+danger       = "#FF5C5C"
+scanline     = "#FFC890"
+particle     = "#FFD2A0"
+
+[opacity]
+panel     = 0.78
+card      = 0.50
+scanline  = 0.045
+particle  = 0.5
+highlight = 0.05
+
+[radius]
+panel   = 10
+card    = 8
+control = 4
+
+[glow]
+intensity = 0.6
+size      = 14
+margin    = 28
+
+[motion]
+fast           = 120
+normal         = 240
+slow           = 380
+scanline_speed = 50
+line_spacing   = 4
+particle_rate  = 10
+
+[font]
+family = "Segoe UI"
+mono   = "Consolas"
+size   = 13
+
+[size]
+orb          = 124
+panel_width  = 960
+panel_height = 600
+spacing      = 14

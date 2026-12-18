@@ -1,0 +1,55 @@
+# Holodesk Blue: the default theme. Every colour, radius, glow and timing in the
+# HUD comes from this file. Edit it while the app runs and the HUD restyles itself.
+name = "Holodesk Blue"
+
+[color]
+background   = "#05080F"   # base under the panels (opaque fallback window colour)
+panel        = "#081322"   # glass fill
+panel_border = "#3AA0FF"
+accent       = "#3AA0FF"
+accent_glow  = "#5CC8FF"
+accent_soft  = "#1C4A7E"
+orb_core     = "#1E7BFF"
+text         = "#DCEEFF"
+text_dim     = "#7F9DBB"
+success      = "#3DDC97"
+warning      = "#FFC857"
+danger       = "#FF5C7A"
+scanline     = "#7FD4FF"
+particle     = "#8FDCFF"
+
+[opacity]
+panel     = 0.74   # glass fill alpha
+card      = 0.50
+scanline  = 0.05
+particle  = 0.55
+highlight = 0.05   # soft sheen at the top of the glass
+
+[radius]
+panel   = 22
+card    = 14
+control = 8
+
+[glow]
+intensity = 0.55   # outer glow strength around the panel edge
+size      = 12     # px falloff
+margin    = 28     # px of transparent space kept around the panel for the glow
+
+[motion]
+fast           = 140   # ms
+normal         = 260
+slow           = 420
+scanline_speed = 70    # px per second for the travelling band
+line_spacing   = 3     # px between scan lines
+particle_rate  = 14    # particles per second
+
+[font]
+family = "Bahnschrift"
+mono   = "Cascadia Mono"
+size   = 13
+
+[size]
+orb          = 132    # orb item, glow included
+panel_width  = 980
+panel_height = 620
+spacing      = 14

@@ -1,0 +1,165 @@
+"""Typed events that travel on the bus.
+
+Every layer talks through these models. Keyboard, gesture and voice all
+produce the same ``InputEvent`` kinds, so nothing depends on one input method.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import ClassVar, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+#: HUD panels, in display order. SHOW_PANEL targets one of these ids.
+PANELS: tuple[str, ...] = ("home", "jobs", "connectors", "settings")
+
+
+class Event(BaseModel):
+    """Base class for everything published on the bus."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: High-rate events (audio levels) set this to False to stay out of the replay log.
+    record: ClassVar[bool] = True
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    ts: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+# --- Input -----------------------------------------------------------------
+
+
+class InputSource(StrEnum):
+    KEYBOARD = "keyboard"
+    POINTER = "pointer"
+    GESTURE = "gesture"
+    VOICE = "voice"
+    MOCK = "mock"
+
+
+class InputKind(StrEnum):
+    """The shared input vocabulary from the brief.
+
+    Gesture equivalents: open palm = WAKE, pinch = SELECT, swipe = NEXT/PREV_PANEL,
+    grab + drag = MOVE, fist = DISMISS, two-hand spread = ZOOM. FOCUS_* moves the
+    highlight inside a panel (pointing does this for gestures, Up/Down for keys).
+    """
+
+    WAKE = "wake"
+    SELECT = "select"
+    NEXT_PANEL = "next_panel"
+    PREV_PANEL = "prev_panel"
+    SHOW_PANEL = "show_panel"
+    FOCUS_NEXT = "focus_next"
+    FOCUS_PREV = "focus_prev"
+    MOVE = "move"
+    DISMISS = "dismiss"
+    ZOOM = "zoom"
+
+
+class InputEvent(Event):
+    kind: InputKind
+    source: InputSource
+    #: ZOOM: signed number of zoom steps (+ in, - out).
+    value: float = 0.0
+    #: MOVE: offset in logical pixels.
+    dx: float = 0.0
+    dy: float = 0.0
+    #: SHOW_PANEL: the panel id.
+    target: str | None = None
+
+    @model_validator(mode="after")
+    def _target_for_show_panel(self) -> InputEvent:
+        if self.kind is InputKind.SHOW_PANEL and not self.target:
+            raise ValueError("SHOW_PANEL needs a target panel id")
+        return self
+
+
+class Command(StrEnum):
+    """App-level commands that any input method (or a HUD button) can issue."""
+
+    TOGGLE_PIN = "toggle_pin"
+    TOGGLE_FPS = "toggle_fps"
+    TOGGLE_MIC = "toggle_mic"
+    TOGGLE_OPAQUE = "toggle_opaque"
+    CYCLE_THEME = "cycle_theme"
+    QUIT = "quit"
+    MOCK_JOB = "mock_job"
+    MOCK_NOTICE = "mock_notice"
+    MOCK_CONNECTOR = "mock_connector"
+
+
+class CommandEvent(Event):
+    command: Command
+    source: InputSource
+
+
+# --- Feedback and domain state shown in the HUD -----------------------------
+
+
+class NoticeLevel(StrEnum):
+    INFO = "info"
+    SUCCESS = "success"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+class Notice(Event):
+    """A one-line message for the HUD (the persona will speak these from Phase 3)."""
+
+    text: str
+    level: NoticeLevel = NoticeLevel.INFO
+
+
+class JobState(StrEnum):
+    SCHEDULED = "scheduled"
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class JobUpdate(Event):
+    job_id: str
+    title: str
+    state: JobState
+    progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    detail: str = ""
+    next_run: datetime | None = None
+
+
+class ConnectorState(StrEnum):
+    CONNECTED = "connected"
+    DISCONNECTED = "disconnected"
+    UNAVAILABLE = "unavailable"
+
+
+class ConnectorStatus(Event):
+    connector_id: str
+    name: str
+    tier: Literal["api", "mcp", "browser", "deeplink"]
+    state: ConnectorState
+    detail: str = ""
+
+
+class AudioLevel(Event):
+    """Microphone (or synthetic) level for the waveform, published about 30 times a second."""
+
+    record: ClassVar[bool] = False
+
+    level: float = Field(ge=0.0, le=1.0)
+    #: True only when the real microphone is the source.
+    live: bool = False
+
+
+class UiStateChanged(Event):
+    """Published by the HUD whenever its visible state changes."""
+
+    expanded: bool
+    listening: bool
+    panel: str
+    zoom: float

@@ -4,6 +4,8 @@
 
 Jarvis is a self-hosted agent control plane designed to run AI agents securely while keeping persistent state outside the agents themselves. It integrates natively with **Claude Desktop** via the Model Context Protocol (MCP), exposing the entire control plane as 38 callable tools.
 
+The same codebase holds **Holodesk** (`holodesk/`), the Jarvis-style desktop assistant with a holographic HUD; see [Holodesk Desktop Assistant](#-holodesk-desktop-assistant).
+
 ---
 
 ## ⚡ Core Architecture & Principles
@@ -52,12 +54,11 @@ Claude Desktop (MCP)          Client / REST API
 ## 🚀 Quickstart
 
 ### 1. Environment Setup
+Needs [uv](https://docs.astral.sh/uv/); it installs Python 3.12 itself and creates `.venv` from the hashed lockfile (`uv.lock`).
 ```bash
-python -m venv venv
-.\venv\Scripts\activate        # Windows
-# source venv/bin/activate     # Linux / macOS
-pip install -r requirements.txt
+uv sync
 ```
+Prefix commands with `uv run` (as below), or activate `.venv` first (`.\.venv\Scripts\activate` on Windows, `source .venv/bin/activate` elsewhere).
 
 ### 2. Configure Environment
 ```bash
@@ -73,19 +74,19 @@ PORT=8000
 ### 3. Initialize & Seed Database
 Creates all tables (including `worker_processes`) and seeds demo agents, workflows, schedules, and project workspaces:
 ```bash
-python scripts/init_db.py
-python scripts/seed_demo.py   # optional demo data
+uv run python scripts/init_db.py
+uv run python scripts/seed_demo.py   # optional demo data
 ```
 
 ### 4. Run the API Server
 ```bash
-python main.py
+uv run python main.py
 ```
 API docs available at [http://localhost:8000/docs](http://localhost:8000/docs).
 
 > **Note:** You no longer need to manually start a background worker. Workers are spawned automatically when a background job is submitted via MCP or the REST API. To start one manually anyway:
 > ```bash
-> python -m app.runtime.worker --worker-id my-worker
+> uv run python -m app.runtime.worker --worker-id my-worker
 > ```
 
 ---
@@ -134,7 +135,7 @@ Add Jarvis to `%APPDATA%\Claude\claude_desktop_config.json`:
 {
   "mcpServers": {
     "jarvis": {
-      "command": "D:\\Playground\\Jarvis\\venv\\Scripts\\python.exe",
+      "command": "D:\\Playground\\Jarvis\\.venv\\Scripts\\python.exe",
       "args": ["D:\\Playground\\Jarvis\\mcp_server.py"],
       "env": {
         "DATABASE_URL": "mysql+pymysql://root:root@localhost:3306/jarvis"
@@ -145,6 +146,8 @@ Add Jarvis to `%APPDATA%\Claude\claude_desktop_config.json`:
 ```
 
 Reload Claude Desktop — Jarvis tools appear automatically.
+
+> Older setups pointed `command` at `venv\Scripts\python.exe` (the retired pip virtualenv). Switch it to `.venv\Scripts\python.exe` after running `uv sync`.
 
 ### MCP Tool Reference (38 tools)
 
@@ -201,15 +204,85 @@ MEMORY: {"scope": "project", "key": "db_engine", "content": "Uses MySQL 8", "imp
 
 ---
 
+## 🖥 Holodesk Desktop Assistant
+
+Holodesk is the Jarvis-style desktop assistant: a holographic HUD with hand-gesture and offline voice control, a provider-agnostic LLM core and connectors for everyday apps. Windows 11 first. The brief, owner decisions and phased plan are in [`docs/holodesk/`](docs/holodesk/).
+
+**Status:** Phase 1 (UI shell) built. No camera, microphone, LLM or network is used yet; jobs, connectors and notices in the HUD are labelled demo data.
+
+```bash
+uv run holodesk            # the orb appears bottom-right; click it or press Space
+uv run holodesk --help     # --theme, --on-top, --opaque, --mic, --expanded, --benchmark
+```
+
+### Using the HUD
+
+The orb is the collapsed HUD. Click it (or press Space) to open the panel; drag the orb or the panel header to move it. Every action below is also an input event, so gestures and voice will drive the same things in later phases.
+
+| Keys | Action |
+|---|---|
+| Space | Wake / listen (opens the panel) |
+| Esc | Stop listening, then collapse to the orb |
+| ← →, Tab | Switch panel (Home, Jobs, Connectors, Settings) |
+| 1 – 4 | Jump to a panel |
+| ↑ ↓ | Move the highlight inside a panel |
+| Enter | Select the highlighted item |
+| Ctrl + arrows | Move the window |
+| + / − | Zoom |
+| P | Pin on top |
+| T | Next theme |
+| M | Waveform from the microphone (level only, red ring and "MIC LIVE" while on) |
+| O | Opaque panel (fallback when transparency is unavailable) |
+| F3 | Frame-rate meter |
+| J, N, C | Mock job, mock notice, cycle the mock connector |
+| Ctrl + Q | Quit |
+
+Settings (theme, pin, fps meter, waveform source, panel style, orb position) are saved to `%LOCALAPPDATA%\Holodesk\settings.json`.
+
+### Themes
+
+Every colour, radius, glow, timing and size comes from `holodesk/config/themes/<id>.toml`. Two ship: `holodesk-blue` (default) and `holodesk-ember`. Edit the active file while the app runs and the HUD restyles within a moment; a broken edit keeps the last good theme and says why in a toast and on the Settings panel. QML contains no colour literals (a test enforces it).
+
+### Layout
+
+```text
+holodesk/
+  app.py              composition root: builds the bus, wires layers, runs Qt + asyncio (qasync)
+  core/events.py      typed events: InputEvent, CommandEvent, Notice, JobUpdate, ConnectorStatus, AudioLevel
+  core/bus.py         async pub/sub with a replay log
+  config/             theme tokens (pydantic-validated TOML) and user settings
+  input/keyboard.py   keys -> the same InputEvents gestures and voice will emit
+  input/audio.py      waveform level: synthetic by default, microphone opt-in
+  input/mock_source.py  demo connectors, jobs and notices for Phase 1
+  ui/state.py         pure reducer: input event -> HUD state + effects
+  ui/bridge.py        QML facade: bus in, Qt properties and signals out
+  ui/window.py        window geometry: the orb stays put while the panel opens around it
+  ui/theme.py         theme singleton for QML, with hot reload
+  ui/qml/             Main, Orb, GlassPanel, Header, panels/, Waveform, HudParticles, Toast
+  ui/shaders/         glass.frag (fill, scan lines, border, glow) and orb.frag, compiled to .qsb
+```
+
+After editing a shader, run `uv run python scripts/build_shaders.py`; a test fails if a `.qsb` is stale.
+
+### Phase 1 exit criteria
+
+- **60 fps on integrated graphics:** `uv run holodesk --benchmark 20` tours every transition and prints frame timing. On the dev laptop (Intel UHD, picked by Qt over the RTX 3050; 144 Hz panel; Direct3D 11) it holds about 143 fps with a p95 frame time near 10 ms.
+- **Swapping the theme file restyles everything:** press T, or edit the TOML while running.
+- **All panel transitions work from the keyboard:** see the table above; covered by tests that drive the real QML.
+
+---
+
 ## 🧪 Running Tests
 
 ```bash
-pytest -v
+uv run pytest
 ```
 
-Covers: background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations.
+**Backend (`tests/`, 59 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations.
 
-**57 tests, ~2.5s.**
+**Holodesk (`tests/holodesk/`, 127 tests):** event bus, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
+
+**186 tests, ~6s.**
 
 ---
 

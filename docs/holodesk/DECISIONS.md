@@ -1,0 +1,54 @@
+# Holodesk: decisions and status
+
+Last updated 2026-12-19. These override the original BRIEF.md where they differ.
+
+## Status
+- Plan written 2026-12-17 (see PLAN.md). **Approved by the owner on 2026-12-18.**
+- Code lives in the Jarvis repo as one codebase (owner decision, 2026-12-19): the `holodesk/` package sits next to the agent runtime in `app/` and shares the repo's `pyproject.toml`, `uv.lock`, `.venv` and `tests/`.
+- Phase 1, the UI shell only, was built on 2026-12-19 and meets its exit criteria on the dev laptop (about 143 fps on Intel UHD integrated graphics). Awaiting the owner's review before Phase 2 (gestures) starts.
+
+## Owner decisions (2026-12-17)
+- Primary OS: **Windows 11**. macOS second, Linux best effort.
+- LLM: **Google Gemini** primary, **Ollama** optional as offline fallback.
+- Voice: **fully offline**, **English only** for now. Tamil maybe later.
+- Connectors: **drop Swiggy and Zomato.** Keep Spotify (first), system, calendar, email, then Rapido, redBus, Zepto as hand-offs.
+- Owner timezone: IST (Asia/Kolkata).
+
+## Owner decisions (2026-12-18)
+- Plan approved; build Phase 1 (UI shell only).
+- Repository: inside the existing Jarvis repo, not a new repo.
+
+## Owner decisions (2026-12-19)
+- One codebase: no Holodesk sub-project with its own `pyproject.toml`, lockfile, virtualenv or tests. Everything shares the repo's; the agent runtime moved from pip and `requirements.txt` on Python 3.11 to uv on Python 3.12 with it.
+- The handoff pack in `context/` was removed once its contents were in `docs/holodesk/` and the root `CLAUDE.md`.
+
+## Implementation choices in Phase 1 (2026-12-19)
+- The waveform is synthetic by default; the microphone is opt-in (M key or `--mic`), reads a level only, and shows a red orb ring plus "MIC LIVE" while open.
+- The glass panel is one custom shader (fill, scan lines, border, outer glow) rather than stacked blur effects, to keep integrated graphics at 60 fps. MultiEffect is used only for the clock glow.
+- No Python runs on Qt's render thread (frame timing is queued to the GUI thread; Qt keeps its own logging): doing so deadlocked the app during `show()`.
+
+## Plan-level choices made on research (2026-12-17)
+- UI: PySide6 6.11 + Qt Quick/QML, MultiEffect + custom ShaderEffect shaders.
+- Event bus: asyncio pub/sub with Pydantic event models; qasync bridges Qt and asyncio.
+- Gestures: MediaPipe Hand Landmarker (Tasks API, LIVE_STREAM) + OpenCV, in a separate process, bounded queue of 2.
+- Voice: openWakeWord, Silero VAD, faster-whisper, Piper or Kokoro.
+- LLM layer: **Pydantic AI** (FallbackModel). **LiteLLM rejected**: its PyPI package was compromised in March and October 2026.
+- Jobs: asyncio worker pool + SQLite (WAL) via aiosqlite; APScheduler 4 or small cron parser.
+- Secrets: keyring. Memory: SQLite + sqlite-vec.
+- Packaging: Nuitka + Inno Setup (Windows), DMG (macOS). Updates: tufup.
+- Tooling: Python 3.12, uv with hashed lockfile.
+- Connector order: Mock → Spotify → System → Calendar/Email → Rapido/redBus/Zepto hand-offs (deep link or phone QR). No browser automation unless owner opts in per connector.
+
+## Research findings worth remembering
+- Spotify dev mode (2026) needs a Premium account and caps apps at 5 users; Player endpoints remain.
+- Rapido and redBus have no public consumer API (redBus B2B agent API only). Zepto only has an unofficial Playwright tool for Cafe.
+
+## Open questions (none block Phase 1)
+- Dedicated GPU? (decides whether Ollama fallback is usable.) The dev machine checked on 2026-12-18 has an NVIDIA RTX 3050 Laptop GPU plus Intel UHD integrated graphics; confirm it is the machine Holodesk will run on.
+- Spotify Premium?
+- Calendar/email: Google, Microsoft or both?
+- Monthly Gemini spend cap (e.g. Rs 1,000)?
+- Persona: "Sir" or the owner's name; spoken, shown, or both by default?
+- When Tamil?
+- Just for the owner or for distribution (signing costs, Spotify quota)?
+- ~~Private GitHub repo when coding starts?~~ Answered 2026-12-18: inside the existing Jarvis repo (one codebase since 2026-12-19).
