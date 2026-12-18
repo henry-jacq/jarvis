@@ -16,7 +16,7 @@ from pathlib import Path
 
 import PySide6
 
-SHADERS = Path(__file__).resolve().parents[1] / "holodesk" / "ui" / "shaders"
+SHADERS = Path(__file__).resolve().parents[1] / "jarvis" / "desktop" / "ui" / "shaders"
 TARGETS = ["--glsl", "100 es,120,150", "--hlsl", "50", "--msl", "12"]
 
 

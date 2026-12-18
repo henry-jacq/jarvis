@@ -4,7 +4,19 @@
 
 Jarvis is a self-hosted agent control plane designed to run AI agents securely while keeping persistent state outside the agents themselves. It integrates natively with **Claude Desktop** via the Model Context Protocol (MCP), exposing the entire control plane as 38 callable tools.
 
-The same codebase holds **Holodesk** (`holodesk/`), the Jarvis-style desktop assistant with a holographic HUD; see [Holodesk Desktop Assistant](#-holodesk-desktop-assistant).
+The same codebase holds the **Jarvis desktop app** (`jarvis desktop`), a holographic HUD called Holodesk; see [Jarvis Desktop](#-jarvis-desktop-holodesk-hud). Everything is one Python package, `jarvis`, with one command:
+
+```text
+jarvis/
+  kernel/    configuration, database, typed events and the event bus
+  engine/    agents, workflows, LLM providers, tools, policy, memory, jobs, models and schemas
+  service/   the engine service: REST API, embedded worker and scheduler   (jarvis serve)
+  mcp/       MCP server for Claude Desktop                                (jarvis mcp)
+  desktop/   the desktop HUD                                              (jarvis desktop)
+  cli/       the `jarvis` command
+```
+
+The target architecture, and the steps toward it, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -74,26 +86,26 @@ PORT=8000
 ### 3. Initialize & Seed Database
 Creates all tables (including `worker_processes`) and seeds demo agents, workflows, schedules, and project workspaces:
 ```bash
-uv run python scripts/init_db.py
-uv run python scripts/seed_demo.py   # optional demo data
+uv run jarvis db init
+uv run jarvis db seed   # optional demo data
 ```
 
 ### 4. Run the API Server
 ```bash
-uv run python main.py
+uv run jarvis serve
 ```
 API docs available at [http://localhost:8000/docs](http://localhost:8000/docs).
 
 > **Note:** You no longer need to manually start a background worker. Workers are spawned automatically when a background job is submitted via MCP or the REST API. To start one manually anyway:
 > ```bash
-> uv run python -m app.runtime.worker --worker-id my-worker
+> uv run jarvis worker --worker-id my-worker
 > ```
 
 ---
 
 ## 🧠 LLM Providers
 
-Every agent version names a provider in `model_provider` and a model in `model_name`. Calls go through the pluggable layer in `app/runtime/llm/`:
+Every agent version names a provider in `model_provider` and a model in `model_name`. Calls go through the pluggable layer in `jarvis/engine/llm/`:
 
 | Type | Protocol | Built-in instances |
 |---|---|---|
@@ -111,7 +123,7 @@ Every agent version names a provider in `model_provider` and a model in `model_n
 
 **Add a new protocol**:
 ```python
-from app.runtime.llm import LLMProvider, LLMResponse, register_provider_type
+from jarvis.engine.llm import LLMProvider, LLMResponse, register_provider_type
 
 @register_provider_type("my-api")
 class MyProvider(LLMProvider):
@@ -119,13 +131,13 @@ class MyProvider(LLMProvider):
         ...  # call your API using self.config.base_url / api_key / options
         return LLMResponse(text=..., provider=self.config.name, model=..., input_tokens=..., output_tokens=...)
 ```
-Then reference it from `llm_providers.json` with `"type": "my-api"`. The module defining it must be imported at startup (for example, add it to `app/runtime/llm/providers/__init__.py`).
+Then reference it from `llm_providers.json` with `"type": "my-api"`. The module defining it must be imported at startup (for example, add it to `jarvis/engine/llm/providers/__init__.py`).
 
 ---
 
 ## 🔌 Claude Desktop Integration (MCP)
 
-Jarvis includes a native **Model Context Protocol (MCP)** server (`mcp_server.py`) that gives **Claude Desktop** full control of the entire Jarvis platform through 38 tools — no separate server process required.
+Jarvis includes a native **Model Context Protocol (MCP)** server (`jarvis mcp`, in `jarvis/mcp/`) that gives **Claude Desktop** full control of the entire Jarvis platform through 38 tools — no separate server process required.
 
 ### Setup
 
@@ -135,8 +147,8 @@ Add Jarvis to `%APPDATA%\Claude\claude_desktop_config.json`:
 {
   "mcpServers": {
     "jarvis": {
-      "command": "D:\\Playground\\Jarvis\\.venv\\Scripts\\python.exe",
-      "args": ["D:\\Playground\\Jarvis\\mcp_server.py"],
+      "command": "D:\\Playground\\Jarvis\\.venv\\Scripts\\jarvis.exe",
+      "args": ["mcp"],
       "env": {
         "DATABASE_URL": "mysql+pymysql://root:root@localhost:3306/jarvis"
       }
@@ -147,7 +159,7 @@ Add Jarvis to `%APPDATA%\Claude\claude_desktop_config.json`:
 
 Reload Claude Desktop — Jarvis tools appear automatically.
 
-> Older setups pointed `command` at `venv\Scripts\python.exe` (the retired pip virtualenv). Switch it to `.venv\Scripts\python.exe` after running `uv sync`.
+> Older configs that run `python.exe mcp_server.py` keep working: `mcp_server.py` is now a small shim for `jarvis mcp`. Point them at `.venv\Scripts\python.exe` (not the retired `venv\`) after running `uv sync`.
 
 ### MCP Tool Reference (38 tools)
 
@@ -204,15 +216,15 @@ MEMORY: {"scope": "project", "key": "db_engine", "content": "Uses MySQL 8", "imp
 
 ---
 
-## 🖥 Holodesk Desktop Assistant
+## 🖥 Jarvis Desktop (Holodesk HUD)
 
-Holodesk is the Jarvis-style desktop assistant: a holographic HUD with hand-gesture and offline voice control, a provider-agnostic LLM core and connectors for everyday apps. Windows 11 first. The brief, owner decisions and phased plan are in [`docs/holodesk/`](docs/holodesk/).
+The Jarvis desktop app is the assistant you see and talk to: a holographic HUD (Holodesk) with hand-gesture and offline voice control, a provider-agnostic LLM core and connectors for everyday apps. Windows 11 first. The brief, owner decisions and phased plan are in [`docs/holodesk/`](docs/holodesk/).
 
 **Status:** Phase 1 (UI shell) built. No camera, microphone, LLM or network is used yet; jobs, connectors and notices in the HUD are labelled demo data.
 
 ```bash
-uv run holodesk            # the orb appears bottom-right; click it or press Space
-uv run holodesk --help     # --theme, --on-top, --opaque, --mic, --expanded, --benchmark
+uv run jarvis desktop            # the orb appears bottom-right; click it or press Space
+uv run jarvis desktop --help     # --theme, --on-top, --opaque, --mic, --expanded, --benchmark
 ```
 
 ### Using the HUD
@@ -241,32 +253,32 @@ Settings (theme, pin, fps meter, waveform source, panel style, orb position) are
 
 ### Themes
 
-Every colour, radius, glow, timing and size comes from `holodesk/config/themes/<id>.toml`. Two ship: `holodesk-blue` (default) and `holodesk-ember`. Edit the active file while the app runs and the HUD restyles within a moment; a broken edit keeps the last good theme and says why in a toast and on the Settings panel. QML contains no colour literals (a test enforces it).
+Every colour, radius, glow, timing and size comes from `jarvis/desktop/config/themes/<id>.toml`. Two ship: `holodesk-blue` (default) and `holodesk-ember`. Edit the active file while the app runs and the HUD restyles within a moment; a broken edit keeps the last good theme and says why in a toast and on the Settings panel. QML contains no colour literals (a test enforces it).
 
 ### Layout
 
 ```text
-holodesk/
-  app.py              composition root: builds the bus, wires layers, runs Qt + asyncio (qasync)
-  core/events.py      typed events: InputEvent, CommandEvent, Notice, JobUpdate, ConnectorStatus, AudioLevel
-  core/bus.py         async pub/sub with a replay log
-  config/             theme tokens (pydantic-validated TOML) and user settings
-  input/keyboard.py   keys -> the same InputEvents gestures and voice will emit
-  input/audio.py      waveform level: synthetic by default, microphone opt-in
-  input/mock_source.py  demo connectors, jobs and notices for Phase 1
-  ui/state.py         pure reducer: input event -> HUD state + effects
-  ui/bridge.py        QML facade: bus in, Qt properties and signals out
-  ui/window.py        window geometry: the orb stays put while the panel opens around it
-  ui/theme.py         theme singleton for QML, with hot reload
-  ui/qml/             Main, Orb, GlassPanel, Header, panels/, Waveform, HudParticles, Toast
-  ui/shaders/         glass.frag (fill, scan lines, border, glow) and orb.frag, compiled to .qsb
+jarvis/kernel/events.py   typed events: InputEvent, CommandEvent, Notice, JobUpdate, ConnectorStatus, AudioLevel
+jarvis/kernel/bus.py      async pub/sub with a replay log
+jarvis/desktop/
+  app.py                  composition root: builds the bus, wires layers, runs Qt + asyncio (qasync)
+  config/                 theme tokens (pydantic-validated TOML) and user settings
+  input/keyboard.py       keys -> the same InputEvents gestures and voice will emit
+  input/audio.py          waveform level: synthetic by default, microphone opt-in
+  input/mock_source.py    demo connectors, jobs and notices
+  ui/state.py             pure reducer: input event -> HUD state + effects
+  ui/bridge.py            QML facade: bus in, Qt properties and signals out
+  ui/window.py            window geometry: the orb stays put while the panel opens around it
+  ui/theme.py             theme singleton for QML, with hot reload
+  ui/qml/                 Main, Orb, GlassPanel, Header, panels/, Waveform, HudParticles, Toast
+  ui/shaders/             glass.frag (fill, scan lines, border, glow) and orb.frag, compiled to .qsb
 ```
 
 After editing a shader, run `uv run python scripts/build_shaders.py`; a test fails if a `.qsb` is stale.
 
 ### Phase 1 exit criteria
 
-- **60 fps on integrated graphics:** `uv run holodesk --benchmark 20` tours every transition and prints frame timing. On the dev laptop (Intel UHD, picked by Qt over the RTX 3050; 144 Hz panel; Direct3D 11) it holds about 143 fps with a p95 frame time near 10 ms.
+- **60 fps on integrated graphics:** `uv run jarvis desktop --benchmark 20` tours every transition and prints frame timing. On the dev laptop (Intel UHD, picked by Qt over the RTX 3050; 144 Hz panel; Direct3D 11) it holds about 143 fps with a p95 frame time near 10 ms.
 - **Swapping the theme file restyles everything:** press T, or edit the TOML while running.
 - **All panel transitions work from the keyboard:** see the table above; covered by tests that drive the real QML.
 
@@ -278,11 +290,15 @@ After editing a shader, run `uv run python scripts/build_shaders.py`; a test fai
 uv run pytest
 ```
 
-**Backend (`tests/`, 59 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations.
+Tests mirror the package: `tests/kernel/`, `tests/engine/`, `tests/service/`, `tests/mcp/`, `tests/desktop/`, plus `tests/test_cli.py`.
 
-**Holodesk (`tests/holodesk/`, 127 tests):** event bus, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
+**Engine (`tests/engine/`, 59 tests):** background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools.
 
-**186 tests, ~6s.**
+**Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 127 tests):** event bus, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
+
+**Service, MCP and CLI (8 tests):** the API routes, the MCP tool set, and command dispatch.
+
+**194 tests, ~8s.**
 
 ---
 

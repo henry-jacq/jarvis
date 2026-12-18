@@ -1,11 +1,11 @@
 [project]
 name = "jarvis"
 version = "0.1.0"
-description = "Jarvis: agent runtime and control plane (app/) and the Holodesk desktop assistant (holodesk/)"
+description = "Jarvis: agent runtime and desktop assistant"
 readme = "README.md"
 requires-python = "==3.12.*"
 dependencies = [
-    # Agent runtime and control plane (app/, main.py, mcp_server.py)
+    # Engine, service and MCP server (jarvis/engine, jarvis/service, jarvis/mcp)
     "fastapi>=0.110.0",
     "uvicorn>=0.28.0",
     "sqlalchemy>=2.0.28",
@@ -19,13 +19,13 @@ dependencies = [
     "httpx>=0.27.0",
     "python-dotenv>=1.0.1",
     "anthropic>=2.14.0", # used only by the "anthropic" LLM provider type
-    # Holodesk desktop assistant (holodesk/)
+    # Desktop HUD (jarvis/desktop)
     "pyside6>=6.11,<6.12",
     "qasync>=0.27",
 ]
 
 [project.scripts]
-holodesk = "holodesk.app:main"
+jarvis = "jarvis.cli:main"
 
 [dependency-groups]
 dev = [
@@ -39,7 +39,7 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-root = ""
-module-name = ["app", "holodesk"]
+module-name = "jarvis"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

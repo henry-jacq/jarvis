@@ -1,10 +1,13 @@
 # Jarvis — guidance for Claude Code
 
-One codebase, one environment, one test suite:
+One codebase, one environment, one test suite, one package (`jarvis`) and one command (`jarvis`):
 
-- **`app/`, `main.py`, `mcp_server.py`, `scripts/`**: the agent runtime and control plane (FastAPI + SQLAlchemy/MySQL), exposed to Claude Desktop over MCP. See `README.md`.
-- **`holodesk/`**: Holodesk, the Jarvis-style desktop assistant: holographic HUD (PySide6/QML), webcam hand gestures, offline voice, a provider-agnostic LLM core with a crisp Jarvis persona, connectors for everyday apps, an async job engine, and a Windows installer.
-- **`tests/`**: backend tests at the top level, Holodesk tests in `tests/holodesk/`.
+- **`jarvis/kernel/`**: shared foundations: configuration, database, typed events and the event bus. No Qt, no domain logic.
+- **`jarvis/engine/`**: the runtime engine, grouped by capability: `agents/`, `workflows/`, `llm/`, `tools/`, `policy/`, `memory/`, `jobs/`, `conversations/`, `projects/`, `settings/`, plus `models/` (ORM) and `schemas/` (DTOs).
+- **`jarvis/service/`**: the engine service (FastAPI REST API with an embedded worker and scheduler). **`jarvis/mcp/`**: the MCP server for Claude Desktop. **`jarvis/cli/`**: the `jarvis` command.
+- **`jarvis/desktop/`**: the Jarvis desktop app (HUD named Holodesk): PySide6/QML holographic HUD; later webcam gestures, offline voice, a crisp Jarvis persona, connectors and a Windows installer.
+- **`main.py`, `mcp_server.py`**: compatibility shims for `jarvis serve` and `jarvis mcp`; don't add code there.
+- **`tests/`**: mirrors the package (`kernel/`, `engine/`, `service/`, `mcp/`, `desktop/`, `test_cli.py`).
 - **`docs/`**: `ARCHITECTURE.md` (target architecture), `docs/changes/` (change summaries) and `docs/holodesk/` (Holodesk brief, decisions, plan).
 
 **Architecture upgrade:** the owner chose to unify Holodesk and the engine (one engine service, Pydantic AI under the provider registry, SQLite by default). The plan is `docs/ARCHITECTURE.md`, **approved 2026-12-19**; work through its migration steps in order, one commit each, tests green. **Jarvis** is the main name everywhere (desktop app included); Holodesk appears only as subtext.
@@ -14,14 +17,15 @@ The owner wants a single codebase: do not split parts of it into sub-projects wi
 ## Commands
 - `uv sync`: create `.venv` (Python 3.12) with every locked dependency. The old pip `venv/` (Python 3.11) and `requirements.txt` are gone; don't recreate them.
 - `uv run pytest`: all tests. Qt tests use the offscreen platform; no test needs a camera, mic, network or MySQL.
-- `uv run python main.py`: API server. `uv run python mcp_server.py`: MCP server for Claude Desktop.
-- `uv run holodesk`: the desktop HUD (`--help` for flags; `--benchmark 20` measures frame rate and exits).
-- `uv run python scripts/build_shaders.py`: recompile `holodesk/ui/shaders/*.frag` to `.qsb` after editing a shader.
+- `uv run jarvis serve`: the engine service (REST API at http://localhost:8000/docs). `uv run jarvis mcp`: the MCP server for Claude Desktop.
+- `uv run jarvis desktop`: the desktop HUD (`--help` for flags; `--benchmark 20` measures frame rate and exits).
+- `uv run jarvis db init` / `jarvis db seed`: create tables / load demo data. `uv run jarvis worker`, `uv run jarvis admin ...`.
+- `uv run python scripts/build_shaders.py`: recompile `jarvis/desktop/ui/shaders/*.frag` to `.qsb` after editing a shader.
 - Add dependencies with `uv add <pkg>` (or `uv add --dev`), never by hand-editing the lockfile.
 
-## Holodesk
+## Desktop assistant (Holodesk)
 
-Read these before changing anything in `holodesk/`:
+Read these before changing anything in `jarvis/desktop/` or the assistant features:
 - `docs/holodesk/BRIEF.md`: the owner's original brief (verbatim).
 - `docs/holodesk/DECISIONS.md`: owner decisions and current status. Overrides the brief.
 - `docs/holodesk/PLAN.md`: the full implementation plan (stack, architecture, data flow, roadmap, risks, open questions).
@@ -30,11 +34,11 @@ Read these before changing anything in `holodesk/`:
 - **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` (approved) comes before Phase 2. Ask before starting Phase 2.
 - Build one phase at a time; each phase must end runnable and demo-able, with the exit criteria in PLAN.md.
 - Primary target: Windows 11. Python 3.12, `uv` with a hashed lockfile.
-- Modular monolith under `holodesk/`: `ui/`, `input/`, `core/`, `connectors/`, `jobs/`, `config/`. Each layer testable alone.
+- Desktop code (UI, gesture/voice/keyboard input, themes) lives in `jarvis/desktop/`; connectors, jobs, LLM and memory belong in `jarvis/engine/`; shared events and the bus in `jarvis/kernel/`. Each layer testable alone.
 - How the desktop app and the engine join is set by `docs/ARCHITECTURE.md`.
 - Everything talks through the typed event bus. Gesture, voice and keyboard emit the same `InputEvent`s; gesture is never a dependency.
-- Theme is token-driven (`holodesk/config/themes/holodesk-blue.toml`): blue accent, dark glassy panels, glow, scan lines, particles, 60 fps. No hard-coded colours in QML.
-- Persona lives in `holodesk/config/persona/jarvis.toml`, never hard-coded: crisp, dry, concise, confirms before acting, reports outcomes in one line.
+- Theme is token-driven (`jarvis/desktop/config/themes/holodesk-blue.toml`): blue accent, dark glassy panels, glow, scan lines, particles, 60 fps. No hard-coded colours in QML.
+- Persona lives in `jarvis/config/persona/jarvis.toml`, never hard-coded: crisp, dry, concise, confirms before acting, reports outcomes in one line.
 - Never run Python on Qt's render thread (no `DirectConnection` to render-thread signals such as `frameSwapped`, no Python Qt message handler): it deadlocks when the GUI thread holds the GIL while waiting on the renderer.
 
 ### Hard rules

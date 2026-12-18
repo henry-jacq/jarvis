@@ -79,7 +79,7 @@ Inputs only publish; the UI, router and job engine both publish and subscribe; o
 
 ### Module and folder structure
 
-Updated 2026-12-19 (owner decision): Holodesk is the `holodesk/` package of the Jarvis repo, next to the agent runtime in `app/`, and shares the repo's `pyproject.toml`, `uv.lock`, `.venv` and `tests/`.
+Superseded 2026-12-19: the code layout is defined in `docs/ARCHITECTURE.md`. The HUD is `jarvis/desktop/`; the event bus and events are in `jarvis/kernel/`; LLM, connectors, jobs and memory live in `jarvis/engine/`. The tree below is the original plan, kept for reference.
 
 ```text
 Jarvis/                     # the repo: one pyproject.toml and uv.lock for everything

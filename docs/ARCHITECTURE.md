@@ -159,7 +159,7 @@ The permission engine's REVIEW decision becomes the single confirmation mechanis
 
 Each step keeps the app runnable, keeps or extends the tests, lands as its own commit, and changes no behaviour beyond what it lists.
 
-1. **One package.** Move `app/` and `holodesk/` into `jarvis/` (kernel, engine, service, mcp, desktop) and rewrite imports. Add the `jarvis` CLI (the `holodesk` command is retired in favour of `jarvis desktop`); keep `main.py` and `mcp_server.py` as shims; reorganise the tests by layer. No behaviour change.
+1. ✅ **One package** (done 2026-12-19). Move `app/` and `holodesk/` into `jarvis/` (kernel, engine, service, mcp, desktop) and rewrite imports. Add the `jarvis` CLI (the `holodesk` command is retired in favour of `jarvis desktop`); keep `main.py` and `mcp_server.py` as shims; reorganise the tests by layer. No behaviour change.
 2. **Kernel.** One Settings with app-data paths; shared events and bus with thread-safe emit; SQLite default with WAL and an Alembic baseline (MySQL opt-in, existing databases stamped); keyring secrets with environment fallback and `jarvis secrets`.
 3. **Facade and domain events.** Add the `Jarvis` facade; REST routers and MCP tools call only the facade; the engine publishes domain events alongside today's event rows.
 4. **Engine service.** `jarvis serve` hosts the engine, workers and scheduler; REST, the `/events` WebSocket with replay, a localhost bind, token auth, a single-instance lock and auto-start. Add `jarvis.client`.
