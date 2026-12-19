@@ -36,7 +36,7 @@ Read these before changing anything in `jarvis/desktop/` or the assistant featur
 - `docs/holodesk/PLAN.md`: the full implementation plan (stack, architecture, data flow, roadmap, risks, open questions).
 
 ### Working rules
-- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` is done. Ask before starting Phase 2.
+- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` is done. Phase 2 (gestures) plan `docs/holodesk/PHASE2.md` approved 2026-12-19 and in progress; ask before Phase 3.
 - Build one phase at a time; each phase must end runnable and demo-able, with the exit criteria in PLAN.md.
 - Primary target: Windows 11. Python 3.12, `uv` with a hashed lockfile.
 - Desktop code (UI, gesture/voice/keyboard input, themes) lives in `jarvis/desktop/`; connectors, jobs, LLM and memory belong in `jarvis/engine/`; shared events and the bus in `jarvis/kernel/`. Each layer testable alone.
