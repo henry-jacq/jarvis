@@ -8,7 +8,7 @@ Item {
     property real time: 0
     property real level: 0
     property bool listening: false
-    // The ring turns red while the real microphone is live (privacy indicator).
+    // The ring turns red while the real microphone or the gesture camera is live (privacy indicator).
     property bool live: false
 
     signal tapped()

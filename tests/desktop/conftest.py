@@ -81,13 +81,14 @@ def make_stack(qapp: QGuiApplication, tmp_path: Path) -> Iterator[Callable[..., 
     """Builds the real HUD (bus, theme, bridge, QML) without showing a window."""
     created: list[Stack] = []
 
-    def factory(themes_dir: Path = THEMES_DIR, theme_id: str = DEFAULT_THEME, live: bool = False) -> Stack:
+    def factory(themes_dir: Path = THEMES_DIR, theme_id: str = DEFAULT_THEME, live: bool = False,
+                gestures: object = None) -> Stack:
         bus = EventBus()
         store = SettingsStore(tmp_path / "settings.json")
         settings = store.load()
         theme = ThemeController(theme_id, themes_dir)
         settings.theme = theme.theme_id
-        hud = HudBridge(bus, theme, settings, store, live=live)
+        hud = HudBridge(bus, theme, settings, store, live=live, gestures=gestures)
         mock = MockSource(bus)
         expose(theme, hud)
         engine = QQmlApplicationEngine()

@@ -23,6 +23,8 @@ from jarvis.kernel.events import (
     ApprovalRequested,
     ApprovalResolved,
     AudioLevel,
+    CameraState,
+    CameraStatus,
     Command,
     CommandEvent,
     ConnectorState,
@@ -66,6 +68,10 @@ class AudioControl(Protocol):
     def set_source(self, source: str) -> str: ...
 
 
+class GestureControl(Protocol):
+    def set_enabled(self, enabled: bool) -> bool: ...
+
+
 def format_when(when: datetime | None) -> str:
     return when.astimezone().strftime("%a %H:%M") if when else ""
 
@@ -76,6 +82,7 @@ class HudBridge(QObject):
     zoomChanged = Signal()
     levelsChanged = Signal()
     micLiveChanged = Signal()
+    cameraChanged = Signal()
     settingsChanged = Signal()
     statsChanged = Signal()
     fpsChanged = Signal()
@@ -99,6 +106,7 @@ class HudBridge(QObject):
         audio: AudioControl | None = None,
         parent: QObject | None = None,
         live: bool = False,
+        gestures: GestureControl | None = None,
     ) -> None:
         super().__init__(parent)
         self._bus = bus
@@ -110,6 +118,8 @@ class HudBridge(QObject):
         self._levels = [0.0] * WAVE_BARS
         self._level = 0.0
         self._mic_live = False
+        self._gestures = gestures
+        self._camera = CameraState.OFF
         self._fps = 0.0
         self._running = 0
         self._connected = 0
@@ -146,6 +156,7 @@ class HudBridge(QObject):
         bus.subscribe(ConnectorStatus, self._on_connector)
         bus.subscribe(Notice, self._on_notice)
         bus.subscribe(AudioLevel, self._on_level)
+        bus.subscribe(CameraStatus, self._on_camera)
         bus.subscribe(ServiceStatus, self._on_service)
         bus.subscribe(ApprovalRequested, self._on_approval_requested)
         bus.subscribe(ApprovalResolved, self._on_approval_resolved)
@@ -213,6 +224,17 @@ class HudBridge(QObject):
                     self._say("Microphone on. Level only; nothing is recorded.")
                 elif wanted == "fake":
                     self._say("Microphone off.")
+            case Command.TOGGLE_CAMERA:
+                if self._gestures is None:
+                    self._say("Gestures aren't available here (demo or benchmark mode).")
+                    return
+                # Follow what the camera is doing, not the saved flag: after "no camera", G retries.
+                wanted = self._camera not in (CameraState.STARTING, CameraState.LIVE)
+                s.gestures_enabled = self._gestures.set_enabled(wanted)
+                if not wanted:
+                    self._say("Gesture camera off.")
+                elif s.gestures_enabled:
+                    self._say("Gesture camera on. Frames stay on this machine; open palm wakes me.")
             case Command.CYCLE_THEME:
                 self._theme.cycle()
                 s.theme = self._theme.theme_id
@@ -269,6 +291,14 @@ class HudBridge(QObject):
         if event.live != self._mic_live:
             self._mic_live = event.live
             self.micLiveChanged.emit()
+
+    def _on_camera(self, event: CameraStatus) -> None:
+        if event.state is not self._camera:
+            was_live = self._camera is CameraState.LIVE
+            self._camera = event.state
+            self.cameraChanged.emit()
+            if was_live != (event.state is CameraState.LIVE):
+                self.micLiveChanged.emit()  # the orb's privacy ring covers both
 
     def _say(self, text: str, level: NoticeLevel = NoticeLevel.INFO) -> None:
         self._bus.emit(Notice(text=text, level=level))
@@ -447,11 +477,17 @@ class HudBridge(QObject):
     levels = Property(list, lambda self: list(self._levels), notify=levelsChanged)
     level = Property(float, lambda self: self._level, notify=levelsChanged)
     micLive = Property(bool, lambda self: self._mic_live, notify=micLiveChanged)
+    camLive = Property(bool, lambda self: self._camera is CameraState.LIVE, notify=cameraChanged)
+    cameraState = Property(str, lambda self: self._camera.value, notify=cameraChanged)
+    #: The orb ring turns to the danger colour while the microphone or the camera is live.
+    sensorLive = Property(bool, lambda self: self._mic_live or self._camera is CameraState.LIVE,
+                          notify=micLiveChanged)
 
     alwaysOnTop = Property(bool, lambda self: self._settings.always_on_top, notify=settingsChanged)
     showFps = Property(bool, lambda self: self._settings.show_fps, notify=settingsChanged)
     opaque = Property(bool, lambda self: self._settings.opaque, notify=settingsChanged)
     audioSource = Property(str, lambda self: self._settings.audio_source, notify=settingsChanged)
+    gesturesEnabled = Property(bool, lambda self: self._settings.gestures_enabled, notify=settingsChanged)
 
     runningJobs = Property(int, lambda self: self._running, notify=statsChanged)
     connectedConnectors = Property(int, lambda self: self._connected, notify=statsChanged)

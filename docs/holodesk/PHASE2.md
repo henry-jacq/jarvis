@@ -87,3 +87,19 @@ These are the six gestures from the brief, plus pointing for focus (the brief's 
 
 - **A webcam:** a built-in laptop camera is fine. Steps 3 and 4 need you to perform each gesture for a few seconds while recording, and a 10-minute idle session.
 - **Approval** of this plan, the dependency weight and the explicit model download.
+
+## Progress
+
+- **Step 1 (done 2026-12-19, `0374b24`):**
+  - hand features, a One Euro filter, `gestures.toml` and `GestureConfig`;
+  - the rule-based classifier with hysteresis, hold times, cooldowns and the armed state;
+  - 66 tests on synthetic hands.
+- **Step 2 (done 2026-12-19):**
+  - **Capture process:** OpenCV (CAP_DSHOW) plus the MediaPipe HandLandmarker in LIVE_STREAM mode, in a spawned process, feeding the source through a drop-oldest queue of 2.
+  - **Gesture source:** maps classifier hits to `InputEvent(source=GESTURE)` and records latency.
+  - **Controls:** `--gestures`, `G` to toggle the camera, the CAM LIVE chip and orb ring, and `CameraStatus` events.
+  - **Model download:** `--get-gesture-model` fetches the pinned model. URL: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, SHA-256 `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`, 7,819,105 bytes.
+  - **Dependencies:** only `mediapipe` 1.5.0 was added; it brings `opencv-contrib-python`, so `opencv-python-headless` was dropped (both install `cv2`). About 277 MB installed; a cold `import mediapipe` takes about 9 s, and nothing is imported while gestures are off.
+  - **Swipe mapping:** swiping to your own left goes to the next panel. The classifier un-mirrors x (`camera.mirror_x`).
+  - **Tests:** an end-to-end test sends synthetic frames through the real classifier and the source and gets a gesture WAKE on the bus. 378 tests pass, and the benchmark runs at about 132 fps.
+- **Steps 3 and 4:** waiting for the owner at the webcam.
