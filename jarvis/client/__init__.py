@@ -30,13 +30,15 @@ import httpx
 from pydantic import BaseModel, TypeAdapter
 
 from jarvis.engine.schemas.agent import AgentCreate, AgentResponse, AgentVersionCreate, AgentVersionResponse
+from jarvis.engine.schemas.conversation import ConversationCreate, ConversationResponse, MessageResponse
 from jarvis.engine.schemas.execution import ApprovalRequestResponse, ExecutionEventResponse, ExecutionResponse
 from jarvis.engine.schemas.job import JobAttemptResponse, JobCreate, JobResponse
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
 from jarvis.engine.schemas.project import ProjectCreate, ProjectResponse
 from jarvis.engine.schemas.schedule import ScheduleCreate, ScheduleResponse
 from jarvis.engine.schemas.setting import AppSettingCreate, AppSettingResponse
-from jarvis.engine.schemas.workflow import WorkflowCreate, WorkflowResponse
+from jarvis.engine.schemas.workflow import WorkflowCreate, WorkflowGraphResponse, WorkflowResponse
+from jarvis.engine.schemas.worker import WorkerProcessResponse
 from jarvis.kernel.config import jarvis_home, settings
 from jarvis.kernel.events import Event, event_from_json
 
@@ -159,6 +161,9 @@ class JarvisClient:
     def llm_providers(self) -> dict[str, Any]:
         return self._get("/llm/providers")
 
+    def list_workers(self) -> list[WorkerProcessResponse]:
+        return self._many(WorkerProcessResponse, self._get("/workers"))
+
     # ── agents and executions ───────────────────────────────────────────────
 
     def list_agents(self) -> list[AgentResponse]:
@@ -166,6 +171,10 @@ class JarvisClient:
 
     def get_agent(self, agent_id: str) -> AgentResponse:
         return self._one(AgentResponse, self._get(f"/agents/{agent_id}"))
+
+    def active_agent_version(self, agent_id: str) -> AgentVersionResponse | None:
+        data = self._get(f"/agents/{agent_id}/active-version")
+        return None if data is None else self._one(AgentVersionResponse, data)
 
     def create_agent(self, payload: AgentCreate) -> AgentResponse:
         return self._one(AgentResponse, self._post("/agents", payload))
@@ -183,8 +192,10 @@ class JarvisClient:
         body = {"task": task, "agent_id": agent_id, "project_id": project_id, "override_config": override_config}
         return self._one(ExecutionResponse, self._post("/executions/submit", body))
 
-    def list_executions(self) -> list[ExecutionResponse]:
-        return self._many(ExecutionResponse, self._get("/executions"))
+    def list_executions(
+        self, status: str | None = None, type: str | None = None, limit: int | None = None
+    ) -> list[ExecutionResponse]:
+        return self._many(ExecutionResponse, self._get("/executions", status=status, type=type, limit=limit))
 
     def get_execution(self, execution_id: str) -> ExecutionResponse:
         return self._one(ExecutionResponse, self._get(f"/executions/{execution_id}"))
@@ -199,6 +210,10 @@ class JarvisClient:
 
     def get_workflow(self, workflow_id: str) -> WorkflowResponse:
         return self._one(WorkflowResponse, self._get(f"/workflows/{workflow_id}"))
+
+    def workflow_graph(self, workflow_id: str) -> WorkflowGraphResponse:
+        """The workflow with its active version's nodes, edges and agent bindings."""
+        return self._one(WorkflowGraphResponse, self._get(f"/workflows/{workflow_id}/graph"))
 
     def create_workflow(self, payload: WorkflowCreate) -> WorkflowResponse:
         return self._one(WorkflowResponse, self._post("/workflows", payload))
@@ -237,11 +252,25 @@ class JarvisClient:
     def add_project_task(self, project_id: str, task: dict[str, Any]) -> ProjectResponse:
         return self._one(ProjectResponse, self._post(f"/projects/{project_id}/tasks", task))
 
+    def project_conversations(self, project_id: str) -> list[ConversationResponse]:
+        return self._many(ConversationResponse, self._get(f"/projects/{project_id}/conversations"))
+
+    # ── conversations ───────────────────────────────────────────────────────
+
+    def list_conversations(self, project_id: str | None = None, limit: int | None = None) -> list[ConversationResponse]:
+        return self._many(ConversationResponse, self._get("/conversations", project_id=project_id, limit=limit))
+
+    def create_conversation(self, payload: ConversationCreate) -> ConversationResponse:
+        return self._one(ConversationResponse, self._post("/conversations", payload))
+
+    def conversation_messages(self, conversation_id: str, limit: int = 50) -> list[MessageResponse]:
+        return self._many(MessageResponse, self._get(f"/conversations/{conversation_id}/messages", limit=limit))
+
     def submit_job(self, payload: JobCreate) -> JobResponse:
         return self._one(JobResponse, self._post("/jobs/submit", payload))
 
-    def list_jobs(self) -> list[JobResponse]:
-        return self._many(JobResponse, self._get("/jobs"))
+    def list_jobs(self, status: str | None = None, limit: int | None = None) -> list[JobResponse]:
+        return self._many(JobResponse, self._get("/jobs", status=status, limit=limit))
 
     def get_job(self, job_id: str) -> JobResponse:
         return self._one(JobResponse, self._get(f"/jobs/{job_id}"))
@@ -254,6 +283,9 @@ class JarvisClient:
 
     def list_schedules(self) -> list[ScheduleResponse]:
         return self._many(ScheduleResponse, self._get("/schedules"))
+
+    def get_schedule(self, schedule_id: str) -> ScheduleResponse:
+        return self._one(ScheduleResponse, self._get(f"/schedules/{schedule_id}"))
 
     def create_schedule(self, payload: ScheduleCreate) -> ScheduleResponse:
         return self._one(ScheduleResponse, self._post("/schedules", payload))
@@ -268,8 +300,25 @@ class JarvisClient:
         scopes: list[str] | tuple[str, ...] = ("global", "agent", "project"),
         agent_id: str | None = None,
         project_id: str | None = None,
+        min_importance: float = 0.0,
     ) -> dict[str, list[dict[str, Any]]]:
-        return self._get("/memory/context", scopes=",".join(scopes), agent_id=agent_id, project_id=project_id)
+        return self._get(
+            "/memory/context",
+            scopes=",".join(scopes),
+            agent_id=agent_id,
+            project_id=project_id,
+            min_importance=min_importance or None,
+        )
+
+    def search_memory(
+        self, query: str, scopes: list[str] | tuple[str, ...] = ("global", "agent", "project")
+    ) -> list[dict[str, Any]]:
+        return self._get("/memory/search", query=query, scopes=",".join(scopes))
+
+    def decay_memory(self, decay_factor: float = 0.9) -> tuple[int, int]:
+        """Lower every memory's importance; returns (records updated, records evicted)."""
+        result = self._post("/memory/decay", {"decay_factor": decay_factor})
+        return result["records_updated"], result["records_evicted"]
 
     def propose_memory(self, candidate: MemoryCandidateCreate) -> dict[str, Any]:
         return self._post("/memory/candidate", candidate)
@@ -290,9 +339,18 @@ class JarvisClient:
         execution_id: str | None = None,
         project_id: str | None = None,
         limit: int = 50,
+        agent_id: str | None = None,
+        tool_name: str | None = None,
     ) -> list[dict[str, Any]]:
         return self._get(
-            "/audit", action=action, decision=decision, execution_id=execution_id, project_id=project_id, limit=limit
+            "/audit",
+            action=action,
+            decision=decision,
+            execution_id=execution_id,
+            project_id=project_id,
+            agent_id=agent_id,
+            tool_name=tool_name,
+            limit=limit,
         )
 
     # ── live events ─────────────────────────────────────────────────────────

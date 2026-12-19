@@ -31,9 +31,12 @@ def list_audit_events(
     decision: Optional[str] = Query(None, description="Filter by decision (ALLOW, DENY, REVIEW)"),
     execution_id: Optional[str] = Query(None, description="Filter by execution ID"),
     project_id: Optional[str] = Query(None, description="Filter by project ID"),
+    agent_id: Optional[str] = Query(None, description="Filter by agent ID"),
+    tool_name: Optional[str] = Query(None, description="Filter by tool name"),
     limit: int = Query(50, ge=1, le=500),
     jarvis: Jarvis = Depends(get_jarvis),
 ):
     return jarvis.audit_events(
-        action=action, decision=decision, execution_id=execution_id, project_id=project_id, limit=limit
+        action=action, decision=decision, execution_id=execution_id, project_id=project_id,
+        agent_id=agent_id, tool_name=tool_name, limit=limit
     )

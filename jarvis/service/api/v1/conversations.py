@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -18,6 +18,11 @@ router = APIRouter(prefix="/conversations", tags=["Conversations"])
 @router.post("", response_model=ConversationResponse)
 def create_conversation(payload: ConversationCreate, jarvis: Jarvis = Depends(get_jarvis)):
     return jarvis.create_conversation(payload)
+
+
+@router.get("", response_model=List[ConversationResponse])
+def list_conversations(project_id: Optional[str] = None, limit: Optional[int] = None, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.list_conversations(project_id=project_id, limit=limit)
 
 
 @router.get("/{conversation_id}", response_model=ConversationResponse)

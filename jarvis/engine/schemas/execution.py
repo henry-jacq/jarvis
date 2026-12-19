@@ -19,6 +19,7 @@ class ExecutionEventResponse(BaseModel):
 
 class ExecutionResponse(BaseModel):
     id: str
+    parent_execution_id: Optional[str] = None
     type: str
     agent_id: Optional[str]
     agent_version_id: Optional[str]

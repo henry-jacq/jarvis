@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -15,8 +15,8 @@ def submit_job(payload: JobCreate, jarvis: Jarvis = Depends(get_jarvis)):
 
 
 @router.get("", response_model=List[JobResponse])
-def list_jobs(jarvis: Jarvis = Depends(get_jarvis)):
-    return jarvis.list_jobs()
+def list_jobs(status: Optional[str] = None, limit: Optional[int] = None, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.list_jobs(status=status, limit=limit)
 
 
 @router.get("/{job_id}", response_model=JobResponse)

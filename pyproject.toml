@@ -25,6 +25,7 @@ dependencies = [
     "alembic>=1.13",
     "keyring>=25",
     "websockets>=13",
+    "mcp>=1.10",
 ]
 
 [project.scripts]

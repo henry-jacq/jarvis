@@ -1,27 +1,21 @@
-"""MCP tools run end to end through the Jarvis facade on a temporary SQLite database."""
+"""MCP tools run end to end: tool -> jarvis.client -> REST -> facade, on a temporary SQLite database."""
 
 import json
-from pathlib import Path
 
 import pytest
-from sqlalchemy.orm import sessionmaker
 
-from jarvis.engine import facade
-from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.models.security import AuditEvent
 from jarvis.engine.schemas.setting import AppSettingCreate
-from jarvis.kernel.db import make_engine
-from jarvis.mcp.server import handle_tool_call
+from jarvis.mcp import server
+from jarvis.mcp.server import ServiceConnection, handle_tool_call
 
 
 @pytest.fixture()
-def session_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    engine = make_engine("sqlite:///" + (tmp_path / "mcp.db").as_posix())
-    prepare_database(engine)
-    factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    monkeypatch.setattr(facade, "SessionLocal", factory)
+def session_factory(service_client, monkeypatch: pytest.MonkeyPatch):
+    client, factory = service_client
+    monkeypatch.setattr(server, "CONNECTION", ServiceConnection(factory=lambda: client))
+    monkeypatch.setattr("jarvis.client.ensure_service", lambda *a, **k: pytest.fail("must not start a service"))
     yield factory
-    engine.dispose()
 
 
 def call(tool: str, /, **arguments):
@@ -94,16 +88,14 @@ def test_memory_propose_query_and_full(session_factory) -> None:
 def test_settings_mask_secrets(session_factory) -> None:
     saved = call("jarvis_set_setting", key="theme", value="dark", category="ui")
     assert saved["key"] == "theme" and saved["value"] == "dark"
-    with facade.Jarvis.open() as jarvis:
-        jarvis.set_setting(AppSettingCreate(key="token", value="hunter2", is_secret=True))
+    server.CONNECTION._get().set_setting(AppSettingCreate(key="token", value="hunter2", is_secret=True))
 
     listed = {s["key"]: s["value"] for s in call("jarvis_list_settings")}
     assert listed == {"theme": "dark", "token": "***"}
     assert [s["key"] for s in call("jarvis_list_settings", category="ui")] == ["theme"]
 
 
-def test_background_job_submission(session_factory, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("jarvis.engine.jobs.worker_manager.WorkerManager.ensure_worker_running", lambda self: None)
+def test_background_job_submission(session_factory) -> None:
     agent = make_agent()
     job = call("jarvis_submit_background_job", task="Index the repo", agent_id=agent["id"])
     assert job["worker_spawned"] is False and job["worker_pid"] is None

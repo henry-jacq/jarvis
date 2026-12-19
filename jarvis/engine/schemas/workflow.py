@@ -83,6 +83,16 @@ class WorkflowResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+class WorkflowGraphResponse(BaseModel):
+    """A workflow's active version with its nodes, edges and agent bindings."""
+
+    workflow: WorkflowResponse
+    version: Optional[int] = None
+    nodes: List[WorkflowNodeResponse] = []
+    edges: List[WorkflowEdgeResponse] = []
+    agent_bindings: List[WorkflowAgentBindingResponse] = []
+
+
 class WorkflowExecutionRequest(BaseModel):
     workflow_id: str
     task: str
