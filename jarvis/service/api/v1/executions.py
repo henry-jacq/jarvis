@@ -1,8 +1,9 @@
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 
 from jarvis.engine.facade import Jarvis
+from jarvis.engine.policy.confirm import ConfirmationRequired
 from jarvis.engine.schemas.execution import (
     ApprovalDecisionRequest,
     ApprovalRequestResponse,
@@ -25,6 +26,7 @@ def submit_approval_decision(
     execution_id: str,
     approval_id: str,
     payload: ApprovalDecisionRequest,
+    x_jarvis_confirm: Optional[str] = Header(None, description="ConfirmToken, for on-screen-only approvals"),
     jarvis: Jarvis = Depends(get_jarvis),
 ):
     try:
@@ -33,7 +35,10 @@ def submit_approval_decision(
             approval_id=approval_id,
             decision=payload.decision,
             feedback=payload.feedback,
+            confirm_token=x_jarvis_confirm,
         )
+    except ConfirmationRequired:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

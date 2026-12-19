@@ -9,6 +9,7 @@ class ToolBase(BaseModel):
     output_schema: Optional[Dict[str, Any]] = None
     runtime: str = "builtin"
     risk_level: str = "LOW"
+    effect: str = "none"  # none, spend, message, irreversible
     status: str = "active"
 
 class ToolCreate(ToolBase):

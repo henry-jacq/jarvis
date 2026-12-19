@@ -26,6 +26,7 @@ from jarvis.kernel.config import HOME_ENV, jarvis_home
 from jarvis.kernel.events import InputEvent, InputKind, InputSource
 from jarvis.desktop.input.audio import LevelMeter
 from jarvis.desktop.input.mock_source import MockSource
+from jarvis.desktop.service_bridge import ServiceBridge
 from jarvis.desktop.ui.benchmark import Benchmark
 from jarvis.desktop.ui.bridge import HudBridge
 from jarvis.desktop.ui.frame_stats import FrameStats
@@ -47,6 +48,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--opaque", action="store_true", help="opaque panel, for systems without transparency")
     p.add_argument("--mic", action="store_true", help="drive the waveform from the microphone level")
     p.add_argument("--expanded", action="store_true", help="start with the panel open")
+    p.add_argument("--demo", action="store_true",
+                   help="offline demo data instead of the engine service (benchmarks always use it)")
     p.add_argument("--config-dir", type=Path, help=f"where {SETTINGS_FILE} lives (default: the Jarvis app-data folder)")
     p.add_argument("--benchmark", type=float, metavar="SECONDS",
                    help="run a scripted tour of the HUD, print frame timing as JSON and exit")
@@ -125,8 +128,11 @@ class DesktopApp:
         self.theme = ThemeController(self.settings.theme)
         self.settings.theme = self.theme.theme_id
         self.audio = LevelMeter(self.bus)
-        self.hud = HudBridge(self.bus, self.theme, self.settings, self.store, audio=self.audio)
-        self.mock = MockSource(self.bus)
+        # Live mode follows the engine service; --demo and benchmarks use the offline mock.
+        self.live = not (args.demo or args.benchmark)
+        self.hud = HudBridge(self.bus, self.theme, self.settings, self.store, audio=self.audio, live=self.live)
+        self.mock = None if self.live else MockSource(self.bus)
+        self.service = ServiceBridge(self.bus) if self.live else None
         self.stats = FrameStats()
 
         expose(self.theme, self.hud)
@@ -158,8 +164,11 @@ class DesktopApp:
 
         self.settings.audio_source = self.audio.set_source(self.settings.audio_source)
         self.audio.start()
-        await self.mock.seed()
+        if self.mock is not None:
+            await self.mock.seed()
         self.window_ctl.show()
+        if self.service is not None:
+            self.service.start()  # connects in the background; the HUD shows its state
         if self.args.expanded:
             self.bus.emit(InputEvent(kind=InputKind.SELECT, source=InputSource.KEYBOARD))
         if self.args.benchmark:
@@ -170,7 +179,10 @@ class DesktopApp:
 
         self._fps_timer.stop()
         self.audio.stop()
-        await self.mock.stop()
+        if self.mock is not None:
+            await self.mock.stop()
+        if self.service is not None:
+            await self.service.stop()
         await self.bus.drain()
         self.store.save(self.settings)
         self.window.hide()

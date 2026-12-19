@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from jarvis.engine.models.security import PermissionPolicy, AuditEvent
 from jarvis.engine.models.agents import AgentVersion
 from jarvis.engine.models.executions import ExecutionApprovalRequest
+from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS, tool_effect
 
 class PermissionEngine:
     """
@@ -48,13 +49,22 @@ class PermissionEngine:
             decision = "DENY"
             reason = "Agent policy allows no tools (default deny). Add the tool to tool_policy.allowed."
 
+        # Hard rule: spending money, sending a message or anything irreversible always needs
+        # on-screen confirmation, whatever the agent's policy allows.
+        effect = tool_effect(self.db, tool_name)
+        on_screen_only = effect in ON_SCREEN_EFFECTS
+        if decision == "ALLOW" and on_screen_only:
+            decision = "REVIEW"
+            reason = f"Tool '{tool_name}' has effect '{effect}' and needs on-screen confirmation."
+
         if decision == "REVIEW" and execution_id:
             approval = ExecutionApprovalRequest(
                 execution_id=execution_id,
                 request_type="TOOL_EXECUTION",
                 tool_name=tool_name,
                 tool_args=tool_args,
-                status="PENDING"
+                status="PENDING",
+                on_screen_only=on_screen_only,
             )
             self.db.add(approval)
 

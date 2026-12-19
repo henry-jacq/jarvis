@@ -43,6 +43,8 @@ from jarvis.engine.models.settings import AppSetting
 from jarvis.engine.models.tools import Tool
 from jarvis.engine.models.worker import WorkerProcess
 from jarvis.engine.models.workflows import ExecutionCheckpoint, Workflow, WorkflowVersion
+from jarvis.engine.policy.confirm import CONFIRM_TOKENS, ConfirmationRequired, check_pairing_proof
+from jarvis.engine.policy.effects import is_on_screen_only
 from jarvis.engine.projects.project_service import ProjectService
 from jarvis.engine.schemas.agent import AgentCreate, AgentVersionCreate
 from jarvis.engine.schemas.conversation import ConversationCreate, MessageCreate, ProjectSuggestionResponse
@@ -224,10 +226,49 @@ class Jarvis:
     def pending_approvals(self) -> list[ExecutionApprovalRequest]:
         return WorkflowService(self.db).list_pending_approvals()
 
+    def get_approval(self, approval_id: str) -> ExecutionApprovalRequest:
+        approval = WorkflowService(self.db).get_approval_request(approval_id)
+        return _found(approval, "Approval", approval_id)
+
+    def approval_is_on_screen_only(self, approval: ExecutionApprovalRequest) -> bool:
+        """Flagged when requested, or the gated tool's effect says so now (labels can only tighten)."""
+        return bool(approval.on_screen_only) or is_on_screen_only(self.db, approval.tool_name)
+
+    def mint_confirm_token(self, approval_id: str, pairing_proof: str | None) -> str:
+        """Issue a ConfirmToken for an on-screen-only approval; only the paired desktop can ask."""
+        approval = self.get_approval(approval_id)
+        if not check_pairing_proof(approval_id, pairing_proof):
+            raise ConfirmationRequired("Only the paired Jarvis desktop can confirm this action.")
+        if approval.status != "PENDING":
+            raise ValueError(f"Approval '{approval_id}' was already resolved ({approval.status}).")
+        if not self.approval_is_on_screen_only(approval):
+            raise ValueError(f"Approval '{approval_id}' does not need on-screen confirmation.")
+        return CONFIRM_TOKENS.mint(approval_id)
+
     def decide_approval(
-        self, execution_id: str, approval_id: str, decision: str, feedback: str | None = None
+        self,
+        execution_id: str,
+        approval_id: str,
+        decision: str,
+        feedback: str | None = None,
+        confirm_token: str | None = None,
     ) -> Execution:
-        """Approve or reject a paused node or tool call and resume the execution."""
+        """Approve or reject a paused node or tool call and resume the execution.
+
+        Approving an on-screen-only request (spending, messaging, irreversible) needs a
+        ConfirmToken minted for it by the desktop confirmation sheet; rejecting never does.
+        """
+        approval = WorkflowService(self.db).get_approval_request(approval_id)
+        if (
+            approval is not None
+            and (decision or "").upper() == "APPROVED"
+            and self.approval_is_on_screen_only(approval)
+            and not CONFIRM_TOKENS.consume(approval_id, confirm_token)
+        ):
+            raise ConfirmationRequired(
+                f"Approval '{approval_id}' spends money, sends a message or cannot be undone: "
+                "confirm it on the Jarvis desktop."
+            )
         return StaticWorkflowExecutor(self.db).resume_execution(
             execution_id=execution_id, approval_id=approval_id, decision=decision, feedback=feedback
         )

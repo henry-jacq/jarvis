@@ -6,7 +6,9 @@ PanelPage {
     id: page
 
     title: qsTr("Connectors")
-    subtitle: qsTr("Demo data · %1 of %2 connected").arg(Hud.connectedConnectors).arg(Hud.totalConnectors)
+    subtitle: Hud.live
+              ? qsTr("Connectors arrive in Phase 4")
+              : qsTr("Demo data · %1 of %2 connected").arg(Hud.connectedConnectors).arg(Hud.totalConnectors)
     count: grid.count
     onActivated: (i) => {
         const item = grid.itemAtIndex(i)
@@ -78,5 +80,12 @@ PanelPage {
                 }
             }
         }
+    }
+
+    HudText {
+        visible: grid.count === 0
+        anchors.centerIn: parent
+        text: qsTr("No connectors yet.")
+        color: Theme.color.text_dim
     }
 }

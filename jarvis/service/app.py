@@ -11,6 +11,7 @@ from jarvis.kernel.db import SessionLocal
 from jarvis.engine import domain_events
 from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.facade import NotFound
+from jarvis.engine.policy.confirm import ConfirmationRequired, pairing_key
 from jarvis.service.api.v1.router import api_v1_router
 from jarvis.service.api.v1.events import router as events_router
 from jarvis.service.auth import require_token, service_token
@@ -65,6 +66,8 @@ async def lifespan(app: FastAPI):
 
     # Create the service token on first run, so clients can read it from the keyring.
     service_token()
+    # And the desktop pairing key, so only the desktop can mint ConfirmTokens.
+    pairing_key(create=True)
     
     # 2. Register builtin safe tools into DB registry
     db = SessionLocal()
@@ -93,6 +96,11 @@ app = FastAPI(
     description="Jarvis: Secure, Context-Aware Agent Runtime & Orchestration Platform",
     lifespan=lifespan
 )
+
+@app.exception_handler(ConfirmationRequired)
+async def confirmation_required(_request: Request, exc: ConfirmationRequired) -> JSONResponse:
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
+
 
 @app.exception_handler(NotFound)
 async def not_found(_request: Request, exc: NotFound) -> JSONResponse:
