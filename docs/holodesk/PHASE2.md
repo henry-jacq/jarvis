@@ -102,4 +102,37 @@ These are the six gestures from the brief, plus pointing for focus (the brief's 
   - **Dependencies:** only `mediapipe` 1.5.0 was added; it brings `opencv-contrib-python`, so `opencv-python-headless` was dropped (both install `cv2`). About 277 MB installed; a cold `import mediapipe` takes about 9 s, and nothing is imported while gestures are off.
   - **Swipe mapping:** swiping to your own left goes to the next panel. The classifier un-mirrors x (`camera.mirror_x`).
   - **Tests:** an end-to-end test sends synthetic frames through the real classifier and the source and gets a gesture WAKE on the bus. 378 tests pass, and the benchmark runs at about 132 fps.
-- **Steps 3 and 4:** waiting for the owner at the webcam.
+- **Step 3 tooling (done 2026-12-19):**
+  - `--gesture-debug`: an overlay with the landmarks (coordinates only), pose, armed state with time left, the last gesture and p50/p95 latency, refreshed at about 30 Hz.
+  - `--gesture-record NAME [--seconds N]` and `--gesture-record-list`.
+  - `tests/desktop/gesture/test_fixtures.py`: replays every recorded fixture against an expectations table; skipped until fixtures exist.
+  - `--gesture-bench SECONDS [--idle]`: p50/p95/p99 for frame → landmarks, landmarks → event, frame → event and frame → HUD (the HUD bridge has applied the event), plus the camera's resolution and fps (requested, reported and achieved). Reports go to `JARVIS_HOME/logs/gesture-bench-*.json` with a PASS or FAIL verdict.
+  - Recording and benchmark runs use the offline HUD and never save settings.
+- **Steps 3 and 4 (owner sessions):** waiting for the owner at the webcam.
+
+### Owner session checklist
+
+Run these in order from the repo folder. The camera opens only while a command runs; CAM LIVE shows while it's on and `G` turns it off.
+
+1. `uv run jarvis desktop --get-gesture-model`: download and verify the hand model once (about 8 MB).
+2. `uv run jarvis desktop --gestures --gesture-debug`: try it. Watch the overlay: open palm to wake (ARMED appears), then pinch, swipe, point and make a fist. Close with Esc or by quitting.
+3. Record each fixture with `uv run jarvis desktop --gesture-record NAME`: a 3-second countdown, then 5 seconds of recording (`--seconds 8` gives more time). The full list with hints is `--gesture-record-list`.
+   - `open_wake`: raise an open palm toward the camera, hold it still about a second, lower it.
+   - `pinch_select`: with a relaxed hand up, pinch thumb and index once, then release.
+   - `swipe_left`: open hand up, one quick sweep to your own left.
+   - `swipe_right`: open hand up, one quick sweep to your own right.
+   - `grab_drag`: close your fist, move it slowly across, open your hand before you stop.
+   - `fist_dismiss`: make a fist and hold it still about a second.
+   - `two_hand_zoom`: both open hands close together, then spread them apart.
+   - `point_down`: index finger only, move the hand down a little.
+   - `point_up`: index finger only, move the hand up a little.
+   - `noise_typing`: type normally with your hands in view.
+   - `noise_resting`: rest your hands on the desk or keyboard.
+   - `noise_face_touch`: touch your face, chin, glasses; no gestures.
+   - `noise_reach_mouse`: reach for the mouse, use it, come back; no gestures.
+
+   Then run `uv run pytest tests/desktop/gesture/test_fixtures.py` to see which ones the classifier gets right.
+4. `uv run jarvis desktop --gesture-bench 60`: one minute of making gestures; reports latency. The target is p95 frame → event under 50 ms (70 ms accepted on a weak webcam).
+5. `uv run jarvis desktop --gesture-bench 600 --idle`: ten minutes of normal work without gesturing. The target is under 5% of 10-second windows with any gesture.
+
+The fixtures (landmarks only, no images) land in `tests/desktop/gesture/fixtures/`, and the bench reports in `%LOCALAPPDATA%\Jarvis\logs\`. Step 4 tunes `jarvis/desktop/config/gestures.toml` against them.

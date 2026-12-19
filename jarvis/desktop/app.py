@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -31,6 +32,7 @@ from jarvis.desktop.service_bridge import ServiceBridge
 from jarvis.desktop.ui.benchmark import Benchmark
 from jarvis.desktop.ui.bridge import HudBridge
 from jarvis.desktop.ui.frame_stats import FrameStats
+from jarvis.desktop.ui.gesture_debug import GestureDebug
 from jarvis.desktop.ui.registry import expose
 from jarvis.desktop.ui.theme import ThemeController
 from jarvis.desktop.ui.window import WindowController
@@ -40,6 +42,7 @@ log = logging.getLogger("jarvis.desktop")
 SETTINGS_FILE = "desktop.json"
 
 QML_MAIN = Path(__file__).parent / "ui" / "qml" / "Main.qml"
+RECORD_NAME = re.compile(r"[a-z0-9_]{1,64}")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -53,6 +56,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="turn on hand gestures through the webcam (remembered; G toggles them)")
     p.add_argument("--get-gesture-model", action="store_true",
                    help="download and verify the hand model for gestures (about 8 MB), then exit")
+    p.add_argument("--gesture-debug", action="store_true",
+                   help="show a small overlay with hand landmarks, pose, armed state and latency")
+    p.add_argument("--gesture-record", metavar="NAME",
+                   help="record a landmark fixture for the gesture tests (see --gesture-record-list), then exit")
+    p.add_argument("--seconds", type=float, default=5.0,
+                   help="how long --gesture-record records, after a 3-second countdown (default 5)")
+    p.add_argument("--gesture-record-list", action="store_true",
+                   help="list the fixtures to record, with what to do for each, then exit")
+    p.add_argument("--gesture-bench", type=float, metavar="SECONDS",
+                   help="measure gesture latency for SECONDS, print and save a report, then exit")
+    p.add_argument("--idle", action="store_true",
+                   help="with --gesture-bench: the false-trigger test (work normally, don't gesture)")
     p.add_argument("--demo", action="store_true",
                    help="offline demo data instead of the engine service (benchmarks always use it)")
     p.add_argument("--config-dir", type=Path, help=f"where {SETTINGS_FILE} lives (default: the Jarvis app-data folder)")
@@ -60,7 +75,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="run a scripted tour of the HUD, print frame timing as JSON and exit")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     p.add_argument("--version", action="version", version=f"jarvis {__version__}")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.idle and args.gesture_bench is None:
+        p.error("--idle needs --gesture-bench SECONDS")
+    if args.gesture_record and args.gesture_bench is not None:
+        p.error("use --gesture-record or --gesture-bench, not both")
+    if args.gesture_record and not RECORD_NAME.fullmatch(args.gesture_record):
+        p.error("--gesture-record NAME must be lower-case letters, digits and underscores")
+    if args.seconds <= 0 or (args.gesture_bench is not None and args.gesture_bench <= 0):
+        p.error("durations must be positive")
+    return args
+
+
+def _gesture_tool(args: argparse.Namespace) -> bool:
+    """Recording or benchmarking gestures: offline HUD, camera on, settings not saved."""
+    return bool(args.gesture_record) or args.gesture_bench is not None
 
 
 def _config_dir(args: argparse.Namespace) -> Path:
@@ -119,7 +148,7 @@ class DesktopApp:
         settings_path = _config_dir(args) / SETTINGS_FILE
         if not args.config_dir and not os.environ.get(HOME_ENV):
             _adopt_legacy_settings(settings_path)
-        self.store = SettingsStore(settings_path, persist=args.benchmark is None)
+        self.store = SettingsStore(settings_path, persist=args.benchmark is None and not _gesture_tool(args))
         self.settings = self.store.load()
         if args.theme:
             self.settings.theme = args.theme
@@ -135,17 +164,21 @@ class DesktopApp:
         self.theme = ThemeController(self.settings.theme)
         self.settings.theme = self.theme.theme_id
         self.audio = LevelMeter(self.bus)
-        # Live mode follows the engine service; --demo and benchmarks use the offline mock.
-        self.live = not (args.demo or args.benchmark)
-        # The camera never opens in --demo or benchmark runs.
-        self.gestures = GestureController(self.bus) if self.live else None
+        # Live mode follows the engine service; --demo, benchmarks and gesture tools use the offline mock.
+        self.live = not (args.demo or args.benchmark or _gesture_tool(args))
+        # The camera never opens in --demo or HUD benchmark runs; gesture tools always need it.
+        self.gestures = GestureController(self.bus) if self.live or _gesture_tool(args) else None
+        self.gesture_debug = GestureDebug(mirror=_gesture_mirror(args))
+        self.gesture_tool: QObject | None = None
         self.hud = HudBridge(self.bus, self.theme, self.settings, self.store, audio=self.audio, live=self.live,
                              gestures=self.gestures)
         self.mock = None if self.live else MockSource(self.bus)
         self.service = ServiceBridge(self.bus) if self.live else None
         self.stats = FrameStats()
 
-        expose(self.theme, self.hud)
+        expose(self.theme, self.hud, self.gesture_debug)
+        if self.gestures is not None:
+            self.gestures.on_source(self._attach_gesture_debug)
         self.engine = QQmlApplicationEngine()
         self.engine.setOutputWarningsToStandardError(False)
         self.engine.warnings.connect(lambda warnings: [log.warning("QML: %s", w.toString()) for w in warnings])
@@ -179,7 +212,9 @@ class DesktopApp:
         self.window_ctl.show()
         if self.service is not None:
             self.service.start()  # connects in the background; the HUD shows its state
-        if self.gestures is not None and self.settings.gestures_enabled:
+        if self.gestures is not None and _gesture_tool(self.args):
+            self._start_gesture_tool()
+        elif self.gestures is not None and self.settings.gestures_enabled:
             self.settings.gestures_enabled = self.gestures.set_enabled(True)
         if self.args.expanded:
             self.bus.emit(InputEvent(kind=InputKind.SELECT, source=InputSource.KEYBOARD))
@@ -203,6 +238,46 @@ class DesktopApp:
         self.store.save(self.settings)
         self.window.hide()
         return self.exit_code
+
+    def _attach_gesture_debug(self, source: object) -> None:
+        debug = self.gesture_debug
+        debug.set_active(self.args.gesture_debug)
+        source.add_observer(lambda frame, hits, _events: debug.observe(frame, hits, source.classifier.detail))
+
+        def latency() -> None:
+            stats = source.latency_stats()["frame_to_event"]
+            debug.set_latency(stats["p50"], stats["p95"])
+
+        self._latency_timer = QTimer()
+        self._latency_timer.setInterval(1000)
+        self._latency_timer.timeout.connect(latency)
+        self._latency_timer.start()
+
+    def _start_gesture_tool(self) -> None:
+        from jarvis.desktop.config.gestures import load_gesture_config
+        from jarvis.desktop.gesture.recording import FIXTURES_DIR, FIXTURE_NAMES
+        from jarvis.desktop.gesture.tools import BenchSession, RecordSession
+
+        args = self.args
+        if not self.gestures.set_enabled(True):
+            print("Could not start the gesture camera; see the log above.", file=sys.stderr)
+            self.quit(1)
+            return
+        source = self.gestures.source
+        if args.gesture_record:
+            if args.gesture_record not in FIXTURE_NAMES:
+                log.warning("%s is not one of the planned fixtures (--gesture-record-list)", args.gesture_record)
+            self.gesture_tool = RecordSession(source, self.gesture_debug, self.bus, args.gesture_record,
+                                              args.seconds, FIXTURES_DIR, self._gesture_tool_done)
+        else:
+            requested = load_gesture_config().camera.target_fps
+            self.gesture_tool = BenchSession(source, self.gesture_debug, self.bus, args.gesture_bench, args.idle,
+                                             jarvis_home() / "logs", self._gesture_tool_done, requested_fps=requested)
+        self.gesture_tool.start()
+
+    def _gesture_tool_done(self, code: int, message: str) -> None:
+        print(message, file=sys.stderr if code and not message.lstrip().startswith("{") else sys.stdout)
+        self.quit(code)
 
     def _benchmark_done(self, summary: dict[str, float]) -> None:
         screen = self.window.screen()
@@ -232,10 +307,29 @@ def get_gesture_model() -> int:
     return 0
 
 
+def _gesture_mirror(args: argparse.Namespace) -> bool:
+    if not (args.gesture_debug or _gesture_tool(args)):
+        return True
+    from jarvis.desktop.config.gestures import load_gesture_config
+
+    return load_gesture_config().camera.mirror_x
+
+
+def print_record_list() -> int:
+    from jarvis.desktop.gesture.recording import FIXTURE_HINTS
+
+    print("Record each with: uv run jarvis desktop --gesture-record NAME [--seconds 5]")
+    for name, hint in FIXTURE_HINTS.items():
+        print(f"  {name:<18} {hint}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.get_gesture_model:
         return get_gesture_model()
+    if args.gesture_record_list:
+        return print_record_list()
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",

@@ -1,4 +1,4 @@
-"""Expose the Python singletons to QML as ``import Jarvis`` (``Theme`` and ``Hud``).
+"""Expose the Python singletons to QML as ``import Jarvis`` (``Theme``, ``Hud`` and ``GestureDebug``).
 
 The types are registered once per process; each engine asks the provider for
 the instances current at load time, so tests can build fresh stacks.
@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject
 from PySide6.QtQml import QQmlEngine, qmlRegisterSingletonType
 
 from jarvis.desktop.ui.bridge import HudBridge
+from jarvis.desktop.ui.gesture_debug import GestureDebug
 from jarvis.desktop.ui.theme import ThemeController
 
 QML_URI = "Jarvis"
@@ -34,12 +35,21 @@ def _provide_hud(_engine: QQmlEngine) -> QObject:
     return _owned("Hud")
 
 
-def expose(theme: ThemeController, hud: HudBridge) -> None:
-    """Make ``theme`` and ``hud`` the singletons for the next engine that loads."""
+def _provide_gesture_debug(_engine: QQmlEngine) -> QObject:
+    return _owned("GestureDebug")
+
+
+def expose(theme: ThemeController, hud: HudBridge, gesture_debug: GestureDebug | None = None) -> None:
+    """Make ``theme``, ``hud`` and ``gesture_debug`` the singletons for the next engine that loads.
+
+    Without a ``gesture_debug`` an inactive one is used, so the overlay simply stays hidden.
+    """
     global _registered
     _current["Theme"] = theme
     _current["Hud"] = hud
+    _current["GestureDebug"] = gesture_debug if gesture_debug is not None else GestureDebug(parent=hud)
     if not _registered:
         qmlRegisterSingletonType(ThemeController, QML_URI, 1, 0, "Theme", _provide_theme)
         qmlRegisterSingletonType(HudBridge, QML_URI, 1, 0, "Hud", _provide_hud)
+        qmlRegisterSingletonType(GestureDebug, QML_URI, 1, 0, "GestureDebug", _provide_gesture_debug)
         _registered = True

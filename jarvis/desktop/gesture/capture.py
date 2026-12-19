@@ -43,6 +43,10 @@ class CaptureSettings:
 class CaptureStatus:
     state: str
     detail: str = ""
+    #: LIVE only: what the camera actually delivers (it may ignore the requested fps).
+    width: int = 0
+    height: int = 0
+    camera_fps: float = 0.0
 
 
 def put_latest(q: Any, item: object) -> None:
@@ -122,7 +126,10 @@ def run_capture(settings: CaptureSettings, out_queue: Any, stop_event: Any) -> N
             result_callback=on_result,
         )
         landmarker = vision.HandLandmarker.create_from_options(options)
-        put_latest(out_queue, CaptureStatus(LIVE))
+        height, width = frame.shape[:2]
+        put_latest(out_queue, CaptureStatus(
+            LIVE, width=int(width), height=int(height), camera_fps=float(camera.get(cv2.CAP_PROP_FPS) or 0.0),
+        ))
 
         last_ts = 0
         while not stop_event.is_set():

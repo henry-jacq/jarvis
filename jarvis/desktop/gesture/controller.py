@@ -26,10 +26,17 @@ class GestureController:
         self._bus = bus
         self._factory = factory
         self._source: Any = None
+        self._hooks: list[Callable[[Any], None]] = []
 
     @property
     def source(self) -> Any:
         return self._source
+
+    def on_source(self, hook: Callable[[Any], None]) -> None:
+        """Call `hook(source)` once the source exists (now, if it already does)."""
+        self._hooks.append(hook)
+        if self._source is not None:
+            hook(self._source)
 
     @property
     def enabled(self) -> bool:
@@ -43,6 +50,8 @@ class GestureController:
         try:
             if self._source is None:
                 self._source = self._factory(self._bus)
+                for hook in self._hooks:
+                    hook(self._source)
             self._source.start()
         except Exception:
             log.exception("Could not start gesture input")

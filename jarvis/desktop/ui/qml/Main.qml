@@ -167,6 +167,12 @@ Window {
         font.pixelSize: Theme.font.size - 2
     }
 
+    // --gesture-debug landmarks, and the record / bench banner (hidden otherwise).
+    GestureOverlay {
+        x: win.x + win.width + 12
+        y: win.y
+    }
+
     // Keys go to Python, which maps them to the same events gestures and voice produce.
     Item {
         objectName: "keys"

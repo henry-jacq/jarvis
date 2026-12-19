@@ -58,6 +58,9 @@ _STATUS_NOTICES: dict[CameraState, tuple[str, NoticeLevel]] = {
 }
 
 
+Observer = Callable[[HandFrame, list[GestureHit], list[tuple[GestureHit, InputEvent]]], None]
+
+
 class Classifier(Protocol):
     """What the source needs from step 1's GestureClassifier."""
 
@@ -120,6 +123,10 @@ class GestureSource(QObject):
         self._state = CameraState.OFF
         self._event_latency: deque[float] = deque(maxlen=LATENCY_WINDOW)
         self._landmark_latency: deque[float] = deque(maxlen=LATENCY_WINDOW)
+        #: Called after each frame with (frame, hits, [(hit, event emitted)]): the debug overlay, recorder and bench.
+        self._observers: list[Observer] = []
+        #: The last status from the capture process (LIVE carries the camera's real size and fps).
+        self.last_status: CaptureStatus | None = None
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
         self._timer.timeout.connect(self.poll)
@@ -127,6 +134,13 @@ class GestureSource(QObject):
     @property
     def state(self) -> CameraState:
         return self._state
+
+    @property
+    def classifier(self) -> Classifier:
+        return self._classifier
+
+    def add_observer(self, observer: Observer) -> None:
+        self._observers.append(observer)
 
     @property
     def running(self) -> bool:
@@ -178,6 +192,7 @@ class GestureSource(QObject):
                 self._report(CameraState.ERROR, str(exc))
 
     def _on_status(self, status: CaptureStatus) -> None:
+        self.last_status = status
         state = CameraState(status.state)
         if state is CameraState.OFF:
             if self._state is CameraState.LIVE or self._state is CameraState.STARTING:
@@ -191,12 +206,20 @@ class GestureSource(QObject):
     def _on_frame(self, frame: HandFrame) -> None:
         if frame.t_landmarks:
             self._landmark_latency.append(frame.t_landmarks - frame.t_frame)
-        for hit in self._classifier.update(frame):
+        hits = self._classifier.update(frame)
+        events: list[tuple[GestureHit, InputEvent]] = []
+        for hit in hits:
             event = hit_to_input(hit)
             if event is None:
                 continue
             self._event_latency.append(self._clock() - hit.t_frame)
             self._bus.emit(event)
+            events.append((hit, event))
+        for observer in self._observers:
+            try:
+                observer(frame, hits, events)
+            except Exception:  # a debugging aid must never break input
+                log.exception("Gesture observer failed")
 
     def _report(self, state: CameraState, detail: str = "") -> None:
         changed = state is not self._state
