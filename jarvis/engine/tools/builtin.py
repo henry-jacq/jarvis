@@ -68,6 +68,8 @@ def list_directory(dir_path: str = ".") -> Dict[str, Any]:
     except Exception as e:
         return {"status": "error", "error": str(e)}
 
+# Each tool declares its `effect` (jarvis.engine.policy.effects): none, spend, message or
+# irreversible. Anything but none always needs approval on the desktop confirmation sheet.
 BUILTIN_TOOL_MAP = {
     "read_project_file": {
         "function": read_project_file,
@@ -81,7 +83,8 @@ BUILTIN_TOOL_MAP = {
             "required": ["file_path"]
         },
         "path_args": ["file_path"],
-        "risk_level": "LOW"
+        "risk_level": "LOW",
+        "effect": "none",  # read-only: approvable from any surface
     },
     "git_diff": {
         "function": git_diff,
@@ -93,7 +96,8 @@ BUILTIN_TOOL_MAP = {
             }
         },
         "path_args": ["repo_path"],
-        "risk_level": "LOW"
+        "risk_level": "LOW",
+        "effect": "none",  # read-only: approvable from any surface
     },
     "list_directory": {
         "function": list_directory,
@@ -105,6 +109,7 @@ BUILTIN_TOOL_MAP = {
             }
         },
         "path_args": ["dir_path"],
-        "risk_level": "LOW"
+        "risk_level": "LOW",
+        "effect": "none",  # read-only: approvable from any surface
     }
 }

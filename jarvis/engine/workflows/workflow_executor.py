@@ -13,6 +13,7 @@ from jarvis.engine.tools.tool_registry import ToolRegistry
 from jarvis.engine.workflows.workflow_compiler import WorkflowCompiler
 from jarvis.engine.workflows.safe_eval import safe_eval
 from jarvis.engine.agents.executor import SimpleAgentExecutor
+from jarvis.engine.policy.effects import is_on_screen_only
 
 
 class WorkflowExecutionError(RuntimeError):
@@ -237,6 +238,12 @@ class StaticWorkflowExecutor:
         tool_name = cfg.get("tool")
         if not tool_name:
             raise WorkflowExecutionError(f"Tool node '{node.node_key}' needs config_override.tool.")
+        if is_on_screen_only(self.db, tool_name):
+            # A workflow author cannot pre-authorise spending, messaging or irreversible actions.
+            raise WorkflowExecutionError(
+                f"Tool '{tool_name}' needs on-screen confirmation; run it from an agent whose "
+                "tool_policy gates it, so the desktop can confirm it."
+            )
         res = self.tool_registry.execute_preauthorized_tool(
             tool_name=tool_name,
             tool_args=cfg.get("args", {}),

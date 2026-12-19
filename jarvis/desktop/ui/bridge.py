@@ -18,6 +18,10 @@ from jarvis.desktop.config.settings import SettingsStore, UiSettings
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.events import (
     PANELS,
+    ApprovalDecision,
+    ApprovalDecisionFailed,
+    ApprovalRequested,
+    ApprovalResolved,
     AudioLevel,
     Command,
     CommandEvent,
@@ -28,8 +32,11 @@ from jarvis.kernel.events import (
     InputSource,
     JobState,
     JobUpdate,
+    ConfirmationShown,
     Notice,
     NoticeLevel,
+    ServiceState,
+    ServiceStatus,
     UiStateChanged,
 )
 from jarvis.desktop.input.keyboard import KEY_HELP, map_key
@@ -43,6 +50,16 @@ WAVE_BARS = 64
 PANEL_TITLES = {"home": "Home", "jobs": "Jobs", "connectors": "Connectors", "settings": "Settings"}
 #: With no voice pipeline yet, listening ends on its own after this long.
 LISTEN_TIMEOUT_MS = 8000
+#: How the header shows the link to the engine service: label and tone (see Tones.js).
+SERVICE_CHIPS: dict[ServiceState, tuple[str, str]] = {
+    ServiceState.DEMO: ("DEMO", "dim"),
+    ServiceState.CONNECTING: ("CONNECTING", "accent"),
+    ServiceState.CONNECTED: ("ONLINE", "success"),
+    ServiceState.RECONNECTING: ("RECONNECTING", "warning"),
+    ServiceState.OFFLINE: ("OFFLINE", "danger"),
+}
+#: Input kinds the confirmation sheet takes over while it is open.
+_SHEET_FOCUS_KINDS = (InputKind.FOCUS_NEXT, InputKind.FOCUS_PREV, InputKind.NEXT_PANEL, InputKind.PREV_PANEL)
 
 
 class AudioControl(Protocol):
@@ -62,6 +79,9 @@ class HudBridge(QObject):
     settingsChanged = Signal()
     statsChanged = Signal()
     fpsChanged = Signal()
+    serviceChanged = Signal()
+    approvalsChanged = Signal()
+    sheetChanged = Signal()
 
     noticeShown = Signal(str, str)
     selectRequested = Signal()
@@ -78,6 +98,7 @@ class HudBridge(QObject):
         store: SettingsStore,
         audio: AudioControl | None = None,
         parent: QObject | None = None,
+        live: bool = False,
     ) -> None:
         super().__init__(parent)
         self._bus = bus
@@ -94,6 +115,16 @@ class HudBridge(QObject):
         self._connected = 0
         self._connector_states: dict[str, str] = {}
         self._job_states: dict[str, str] = {}
+        # Engine service link (live mode) and the confirmation sheet.
+        self._live = live
+        self._service = ServiceState.CONNECTING if live else ServiceState.DEMO
+        self._service_detail = ""
+        self._approvals: dict[str, dict[str, object]] = {}
+        self._sheet_id: str | None = None
+        self._sheet_deferred = False
+        self._sheet_focus = "approve"
+        self._sheet_busy = False
+        self._sheet_shown: str | None = None  # the approval the open sheet is displaying
 
         self.jobs = KeyedListModel(
             ["jobId", "title", "jobState", "progress", "detail", "when"], "jobId", newest_first=True, limit=50,
@@ -115,6 +146,10 @@ class HudBridge(QObject):
         bus.subscribe(ConnectorStatus, self._on_connector)
         bus.subscribe(Notice, self._on_notice)
         bus.subscribe(AudioLevel, self._on_level)
+        bus.subscribe(ServiceStatus, self._on_service)
+        bus.subscribe(ApprovalRequested, self._on_approval_requested)
+        bus.subscribe(ApprovalResolved, self._on_approval_resolved)
+        bus.subscribe(ApprovalDecisionFailed, self._on_decision_failed)
         theme.loadFailed.connect(lambda reason: self._say(f"Theme not applied: {reason}", NoticeLevel.WARNING))
 
     # --- state --------------------------------------------------------------
@@ -149,6 +184,8 @@ class HudBridge(QObject):
     # --- bus handlers -------------------------------------------------------
 
     def _on_input(self, event: InputEvent) -> None:
+        if self._sheet_takes(event):
+            return
         new, effect = reduce(self._state, event)
         self._set_state(new)
         if effect.select:
@@ -236,6 +273,94 @@ class HudBridge(QObject):
     def _say(self, text: str, level: NoticeLevel = NoticeLevel.INFO) -> None:
         self._bus.emit(Notice(text=text, level=level))
 
+    # --- engine service and approvals ---------------------------------------------
+
+    def _on_service(self, event: ServiceStatus) -> None:
+        if (event.state, event.detail) != (self._service, self._service_detail):
+            self._service, self._service_detail = event.state, event.detail
+            self.serviceChanged.emit()
+
+    def _on_approval_requested(self, event: ApprovalRequested) -> None:
+        if event.approval_id in self._approvals:
+            return
+        label = event.tool_name or (f"step {event.node_key}" if event.node_key else "an action")
+        self._approvals[event.approval_id] = {
+            "approvalId": event.approval_id,
+            "executionId": event.execution_id,
+            "tool": event.tool_name or "",
+            "label": label,
+            "summary": event.summary,
+            "requestType": event.request_type,
+            "onScreen": event.on_screen_only,
+        }
+        self.approvalsChanged.emit()
+        self._sheet_deferred = False
+        if not self._state.expanded:
+            self._set_state(replace(self._state, expanded=True))
+        self._say(f"Approval needed: {label}.", NoticeLevel.WARNING)
+        self._refresh_sheet()
+
+    def _on_approval_resolved(self, event: ApprovalResolved) -> None:
+        if self._approvals.pop(event.approval_id, None) is None:
+            return
+        if self._sheet_id == event.approval_id:
+            self._sheet_id = None
+        self.approvalsChanged.emit()
+        self._refresh_sheet()
+
+    def _on_decision_failed(self, event: ApprovalDecisionFailed) -> None:
+        if self._sheet_id == event.approval_id and self._sheet_busy:
+            self._sheet_busy = False
+            self.sheetChanged.emit()
+
+    def _sheet_open(self) -> bool:
+        return self._sheet_id is not None and not self._sheet_deferred
+
+    def _refresh_sheet(self) -> None:
+        """Show the oldest pending approval; mint its ConfirmToken if it needs on-screen confirmation."""
+        was_id = self._sheet_id
+        if self._sheet_id not in self._approvals:
+            self._sheet_id = next(iter(self._approvals), None)
+        row = self._approvals.get(self._sheet_id or "")
+        if self._sheet_id != was_id:
+            self._sheet_busy = False
+            # Spending, messaging or irreversible: a stray Enter must not approve it.
+            self._sheet_focus = "reject" if row and row["onScreen"] else "approve"
+        shown = self._sheet_id if self._sheet_open() else None
+        if shown != self._sheet_shown and row and row["onScreen"] and shown:
+            self._bus.emit(ConfirmationShown(approval_id=str(row["approvalId"])))
+        self._sheet_shown = shown
+        self.sheetChanged.emit()
+
+    def _sheet_takes(self, event: InputEvent) -> bool:
+        """While the sheet is open: SELECT decides, DISMISS closes it, focus keys switch buttons."""
+        if not (self._sheet_open() and self._state.expanded):
+            return False
+        if event.kind is InputKind.SELECT:
+            self._decide("APPROVED" if self._sheet_focus == "approve" else "REJECTED")
+        elif event.kind is InputKind.DISMISS:
+            self.dismissSheet()
+        elif event.kind in _SHEET_FOCUS_KINDS:
+            self._sheet_focus = "reject" if self._sheet_focus == "approve" else "approve"
+            self.sheetChanged.emit()
+        else:
+            return False
+        return True
+
+    def _decide(self, decision: str) -> None:
+        row = self._approvals.get(self._sheet_id or "")
+        if row is None or self._sheet_busy:
+            return
+        self._sheet_busy = True
+        self.sheetChanged.emit()
+        self._bus.emit(ApprovalDecision(
+            approval_id=str(row["approvalId"]),
+            execution_id=str(row["executionId"]),
+            decision=decision,  # type: ignore[arg-type]
+            on_screen_only=bool(row["onScreen"]),
+            tool_name=str(row["tool"]) or None,
+        ))
+
     def set_fps(self, fps: float) -> None:
         if abs(fps - self._fps) >= 0.5:
             self._fps = fps
@@ -277,6 +402,33 @@ class HudBridge(QObject):
             self._bus.emit(InputEvent(kind=InputKind.DISMISS, source=InputSource.POINTER))
 
     @Slot()
+    def approve(self) -> None:
+        self._sheet_focus = "approve"
+        self._decide("APPROVED")
+
+    @Slot()
+    def reject(self) -> None:
+        self._sheet_focus = "reject"
+        self._decide("REJECTED")
+
+    @Slot()
+    def dismissSheet(self) -> None:
+        """Close the sheet without deciding; the approval stays pending."""
+        if self._sheet_open():
+            self._sheet_deferred = True
+            self._refresh_sheet()
+
+    @Slot()
+    def showApprovals(self) -> None:
+        if not self._approvals:
+            self._say("Nothing waiting for approval.")
+            return
+        self._sheet_deferred = False
+        if not self._state.expanded:
+            self._set_state(replace(self._state, expanded=True))
+        self._refresh_sheet()
+
+    @Slot()
     def collapseFinished(self) -> None:
         if not self._state.expanded:
             self.collapseDone.emit()
@@ -305,6 +457,18 @@ class HudBridge(QObject):
     connectedConnectors = Property(int, lambda self: self._connected, notify=statsChanged)
     totalConnectors = Property(int, lambda self: len(self._connector_states), notify=statsChanged)
     fps = Property(float, lambda self: self._fps, notify=fpsChanged)
+
+    live = Property(bool, lambda self: self._live, constant=True)
+    serviceState = Property(str, lambda self: self._service.value, notify=serviceChanged)
+    serviceLabel = Property(str, lambda self: SERVICE_CHIPS[self._service][0], notify=serviceChanged)
+    serviceTone = Property(str, lambda self: SERVICE_CHIPS[self._service][1], notify=serviceChanged)
+    serviceDetail = Property(str, lambda self: self._service_detail, notify=serviceChanged)
+    pendingApprovals = Property(int, lambda self: len(self._approvals), notify=approvalsChanged)
+    sheetVisible = Property(bool, lambda self: self._sheet_open(), notify=sheetChanged)
+    sheetFocus = Property(str, lambda self: self._sheet_focus, notify=sheetChanged)
+    sheetBusy = Property(bool, lambda self: self._sheet_busy, notify=sheetChanged)
+    approval = Property("QVariantMap", lambda self: dict(self._approvals.get(self._sheet_id or "", {})),
+                        notify=sheetChanged)
 
     jobModel = Property(QObject, lambda self: self.jobs, constant=True)
     connectorModel = Property(QObject, lambda self: self.connectors, constant=True)

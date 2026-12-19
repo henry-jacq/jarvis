@@ -8,13 +8,15 @@ PanelPage {
     property int openIndex: -1
 
     title: qsTr("Jobs")
-    subtitle: qsTr("Demo data · press J for a mock job")
+    subtitle: Hud.live ? qsTr("From the engine · newest first") : qsTr("Demo data · press J for a mock job")
     count: list.count
     onActivated: (i) => {
-        if (i < 0)
-            Hud.command("mock_job")
-        else
+        if (i < 0) {
+            if (!Hud.live)
+                Hud.command("mock_job")
+        } else {
             openIndex = openIndex === i ? -1 : i
+        }
     }
 
     ListView {
@@ -96,7 +98,7 @@ PanelPage {
     HudText {
         visible: list.count === 0
         anchors.centerIn: parent
-        text: qsTr("No jobs yet. Press J to run a mock job.")
+        text: Hud.live ? qsTr("No jobs yet.") : qsTr("No jobs yet. Press J to run a mock job.")
         color: Theme.color.text_dim
     }
 }

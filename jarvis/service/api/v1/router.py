@@ -13,6 +13,7 @@ from jarvis.service.api.v1.workflows import router as workflows_router
 from jarvis.service.api.v1.audit import router as audit_router
 from jarvis.service.api.v1.llm import router as llm_router
 from jarvis.service.api.v1.system import router as system_router
+from jarvis.service.api.v1.approvals import router as approvals_router
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(settings_router)
@@ -29,3 +30,4 @@ api_v1_router.include_router(workflows_router)
 api_v1_router.include_router(audit_router)
 api_v1_router.include_router(llm_router)
 api_v1_router.include_router(system_router)
+api_v1_router.include_router(approvals_router)

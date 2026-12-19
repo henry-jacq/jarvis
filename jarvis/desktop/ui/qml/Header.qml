@@ -96,6 +96,19 @@ Item {
 
         Chip { visible: Hud.micLive; text: qsTr("MIC LIVE"); tone: "danger" }
         Chip {
+            objectName: "approvalsChip"
+            visible: Hud.pendingApprovals > 0
+            text: qsTr("APPROVALS %1").arg(Hud.pendingApprovals)
+            tone: "warning"
+            onClicked: Hud.showApprovals()
+        }
+        Chip {
+            objectName: "serviceChip"
+            text: Hud.serviceLabel
+            tone: Hud.serviceTone
+            onClicked: if (Hud.serviceDetail) Hud.say(Hud.serviceDetail)
+        }
+        Chip {
             text: Hud.alwaysOnTop ? qsTr("PINNED") : qsTr("PIN")
             tone: Hud.alwaysOnTop ? "accent" : "dim"
             onClicked: Hud.command("toggle_pin")

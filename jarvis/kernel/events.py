@@ -189,6 +189,21 @@ class ApprovalRequested(Event):
     request_type: str
     tool_name: str | None = None
     node_key: str | None = None
+    #: Spending, messaging or irreversible: only the desktop confirmation sheet can approve it.
+    on_screen_only: bool = False
+    #: The tool's arguments in one short line, for the confirmation sheet.
+    summary: str = ""
+
+
+SUMMARY_LENGTH = 160
+
+
+def summarize_args(args: dict[str, object] | None, limit: int = SUMMARY_LENGTH) -> str:
+    """``key: value, key: value`` in one line, shortened to `limit` characters."""
+    if not args:
+        return ""
+    text = ", ".join(f"{key}: {value}" for key, value in args.items()).replace("\n", " ")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 class ApprovalResolved(Event):
@@ -211,6 +226,47 @@ class MemoryChanged(Event):
     added: int = 0
     updated: int = 0
     removed: int = 0
+
+
+# --- Desktop and service link ----------------------------------------------------
+# Local to the desktop app: the service bridge and the HUD talk through these.
+
+
+class ServiceState(StrEnum):
+    DEMO = "demo"  # offline mock data (`jarvis desktop --demo`, benchmarks)
+    CONNECTING = "connecting"
+    CONNECTED = "connected"
+    RECONNECTING = "reconnecting"
+    OFFLINE = "offline"
+
+
+class ServiceStatus(Event):
+    """The desktop's link to the engine service changed."""
+
+    state: ServiceState
+    detail: str = ""
+
+
+class ApprovalDecision(Event):
+    """The person decided on the confirmation sheet; the service bridge sends it."""
+
+    approval_id: str
+    execution_id: str
+    decision: Literal["APPROVED", "REJECTED"]
+    on_screen_only: bool = False
+    tool_name: str | None = None
+
+
+class ApprovalDecisionFailed(Event):
+    """The decision could not be sent; the approval is still pending."""
+
+    approval_id: str
+
+
+class ConfirmationShown(Event):
+    """The confirmation sheet is on screen for an on-screen-only approval: mint its ConfirmToken."""
+
+    approval_id: str
 
 
 # --- Wire format ---------------------------------------------------------------

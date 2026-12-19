@@ -163,7 +163,7 @@ Each step keeps the app runnable, keeps or extends the tests, lands as its own c
 2. ✅ **Kernel** (done 2026-12-19). One Settings with app-data paths; shared events and bus with thread-safe emit; SQLite default with WAL and an Alembic baseline (MySQL opt-in, existing databases stamped); keyring secrets with environment fallback and `jarvis secrets`.
 3. ✅ **Facade and domain events** (done 2026-12-19). Add the `Jarvis` facade; REST routers and MCP tools call only the facade; the engine publishes domain events alongside today's event rows.
 4. ✅ **Engine service** (done 2026-12-19). `jarvis serve` hosts the engine, workers and scheduler; REST, the `/events` WebSocket with replay, a localhost bind, token auth, a single-instance lock and auto-start. Add `jarvis.client`.
-5. **Surfaces become clients.** The MCP server moves to the official MCP SDK as a thin client, with its 38 tools generated from the facade. The HUD connects to the service: real jobs, connectors, notices and approvals (with the ConfirmToken sheet). `--demo` keeps the offline mock.
+5. ✅ **Surfaces become clients** (done 2026-12-19). The MCP server moves to the official MCP SDK as a thin client, with its 38 tools generated from the facade. The HUD connects to the service: real jobs, connectors, notices and approvals (with the ConfirmToken sheet). `--demo` keeps the offline mock.
 6. ✅ **LLM on Pydantic AI** (done 2026-12-19). Re-implement providers on Pydantic AI behind the unchanged registry; native tool calling with deferred approval through the permission engine; directive fallback; remove LangGraph and LangChain.
 
 After step 6, Holodesk Phase 2 (gestures) continues on the new base.

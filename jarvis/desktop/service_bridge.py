@@ -1,0 +1,263 @@
+"""The desktop's link to the engine service.
+
+Starts the service if needed (`ensure_service`), seeds the HUD with current jobs and
+pending approvals, then follows the service's event stream and republishes the typed
+events on the HUD's local bus. The panels never know the network exists.
+
+It also carries the HUD's decisions back: an `ApprovalDecision` from the confirmation
+sheet becomes a REST call, with a ConfirmToken for on-screen-only approvals. The token
+is minted when the sheet is shown (`ConfirmationShown`) and re-minted if it has aged.
+
+Every HTTP call runs in a worker thread (`asyncio.to_thread`), never on the GUI thread.
+Only engine-domain events are accepted from the network: input, UI and decision events
+are local, so the service can never drive the HUD or approve anything by itself.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from jarvis.kernel.bus import EventBus
+from jarvis.kernel.events import (
+    ApprovalDecision,
+    ApprovalDecisionFailed,
+    ApprovalRequested,
+    ApprovalResolved,
+    ConfirmationShown,
+    ConnectorStatus,
+    Event,
+    ExecutionUpdated,
+    JobUpdate,
+    MemoryChanged,
+    Notice,
+    NoticeLevel,
+    ScheduleFired,
+    ServiceState,
+    ServiceStatus,
+    summarize_args,
+)
+
+log = logging.getLogger(__name__)
+
+#: Event types the desktop accepts from the service.
+ACCEPTED: tuple[type[Event], ...] = (
+    JobUpdate,
+    Notice,
+    ConnectorStatus,
+    ApprovalRequested,
+    ApprovalResolved,
+    ExecutionUpdated,
+    MemoryChanged,
+    ScheduleFired,
+)
+#: Jobs shown on connect (newest first).
+SEED_JOBS = 20
+#: A minted ConfirmToken is used only while comfortably inside its two-minute life.
+TOKEN_REUSE_SECONDS = 90.0
+RETRY_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
+
+
+class DesktopApi(Protocol):
+    """What the bridge needs from `jarvis.client.DesktopClient` (tests pass a fake)."""
+
+    def pending_approvals(self) -> list[Any]: ...
+    def list_jobs(self) -> list[Any]: ...
+    def mint_confirm_token(self, approval_id: str) -> str: ...
+    def decide_confirmed(
+        self, execution_id: str, approval_id: str, decision: str, confirm_token: str | None = None,
+        feedback: str | None = None,
+    ) -> Any: ...
+    def events(self, after: str | None = None, *, reconnect: bool = True) -> Any: ...
+    def close(self) -> None: ...
+
+
+def _default_client() -> DesktopApi:
+    from jarvis.client import DesktopClient
+
+    return DesktopClient()
+
+
+def _default_ensure() -> str:
+    from jarvis.client import ensure_service
+
+    return ensure_service()
+
+
+def _detail(exc: BaseException) -> str:
+    detail = getattr(exc, "detail", None)
+    return str(detail or exc) or type(exc).__name__
+
+
+class ServiceBridge:
+    def __init__(
+        self,
+        bus: EventBus,
+        client_factory: Callable[[], DesktopApi] = _default_client,
+        ensure: Callable[[], str] = _default_ensure,
+        retry: tuple[float, ...] = RETRY_SECONDS,
+    ) -> None:
+        self._bus = bus
+        self._client_factory = client_factory
+        self._ensure = ensure
+        self._retry = retry
+        self._client: DesktopApi | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._cursor: str | None = None
+        self._started = datetime.now(UTC)
+        self._tokens: dict[str, tuple[str, float]] = {}
+        self._state: ServiceState | None = None
+        bus.subscribe(ApprovalDecision, self._on_decision)
+        bus.subscribe(ConfirmationShown, self._on_confirmation_shown)
+
+    @property
+    def state(self) -> ServiceState | None:
+        return self._state
+
+    # --- lifecycle --------------------------------------------------------------
+
+    def start(self) -> None:
+        self._started = datetime.now(UTC)
+        self._task = asyncio.get_running_loop().create_task(self._run())
+
+    async def stop(self) -> None:
+        for task in [self._task, *self._tasks]:
+            if task is not None:
+                task.cancel()
+        for task in [self._task, *self._tasks]:
+            if task is not None:
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001  (shutting down)
+                    pass
+        if self._client is not None:
+            await asyncio.to_thread(self._client.close)
+            self._client = None
+
+    def _status(self, state: ServiceState, detail: str = "") -> None:
+        if state is not self._state:
+            self._state = state
+            self._bus.emit(ServiceStatus(state=state, detail=detail))
+
+    async def _run(self) -> None:
+        attempt = 0
+        while True:
+            self._status(ServiceState.CONNECTING if attempt == 0 else ServiceState.RECONNECTING)
+            try:
+                await asyncio.to_thread(self._ensure)
+                if self._client is None:
+                    self._client = await asyncio.to_thread(self._client_factory)
+                await self._seed()
+                self._status(ServiceState.CONNECTED)
+                attempt = 0
+                await self._follow()
+                # The stream ended without an error (the service is shutting down): reconnect.
+                attempt = 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001  (the HUD must keep running offline)
+                log.info("Engine service unavailable: %s", _detail(exc))
+                if attempt == 0 or self._state is ServiceState.CONNECTED:
+                    self._say(f"Engine offline: {_detail(exc)}", NoticeLevel.WARNING)
+                self._status(ServiceState.OFFLINE, _detail(exc))
+                attempt += 1
+            delay = self._retry[min(attempt, len(self._retry)) - 1] if self._retry else 1.0
+            await asyncio.sleep(delay)
+
+    async def _seed(self) -> None:
+        """Current pending approvals and recent jobs, so the HUD is right before any event arrives."""
+        from jarvis.engine.domain_events import job_update
+
+        client = self._client
+        assert client is not None
+        approvals = await asyncio.to_thread(client.pending_approvals)
+        jobs = await asyncio.to_thread(client.list_jobs)
+        for job in list(jobs)[:SEED_JOBS]:
+            self._bus.emit(job_update(job))
+        for approval in approvals:
+            self._bus.emit(ApprovalRequested(
+                approval_id=approval.id,
+                execution_id=approval.execution_id,
+                request_type=approval.request_type,
+                tool_name=approval.tool_name,
+                node_key=approval.node_key,
+                on_screen_only=bool(getattr(approval, "on_screen_only", False)),
+                summary=summarize_args(approval.tool_args),
+            ))
+
+    async def _follow(self) -> None:
+        client = self._client
+        assert client is not None
+        async for event in client.events(after=self._cursor, reconnect=False):
+            self._cursor = event.id
+            if not isinstance(event, ACCEPTED):
+                log.debug("Ignored %s from the service", type(event).__name__)
+                continue
+            if isinstance(event, Notice) and event.ts < self._started:
+                continue  # replayed history: no toasts for what happened before the HUD started
+            log.debug("From the service: %s", type(event).__name__)
+            self._bus.emit(event)
+
+    # --- decisions from the confirmation sheet ---------------------------------
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _on_confirmation_shown(self, event: ConfirmationShown) -> None:
+        self._spawn(self._mint(event.approval_id))
+
+    async def _mint(self, approval_id: str) -> str | None:
+        client = self._client
+        if client is None:
+            return None
+        try:
+            token = await asyncio.to_thread(client.mint_confirm_token, approval_id)
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"Couldn't prepare the confirmation: {_detail(exc)}", NoticeLevel.WARNING)
+            return None
+        self._tokens[approval_id] = (token, time.monotonic())
+        return token
+
+    def _fresh_token(self, approval_id: str) -> str | None:
+        token, minted = self._tokens.pop(approval_id, (None, 0.0))
+        return token if token and time.monotonic() - minted < TOKEN_REUSE_SECONDS else None
+
+    def _on_decision(self, event: ApprovalDecision) -> None:
+        self._spawn(self._decide(event))
+
+    async def _decide(self, event: ApprovalDecision) -> None:
+        label = event.tool_name or "the action"
+        client = self._client
+        if client is None:
+            self._say(f"Engine offline; {label} is still waiting.", NoticeLevel.WARNING)
+            self._bus.emit(ApprovalDecisionFailed(approval_id=event.approval_id))
+            return
+        token = None
+        if event.decision == "APPROVED" and event.on_screen_only:
+            token = self._fresh_token(event.approval_id) or await self._mint(event.approval_id)
+            if token is None:
+                self._bus.emit(ApprovalDecisionFailed(approval_id=event.approval_id))
+                return
+        try:
+            await asyncio.to_thread(
+                client.decide_confirmed, event.execution_id, event.approval_id, event.decision, token
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"Couldn't send the decision: {_detail(exc)}", NoticeLevel.ERROR)
+            self._bus.emit(ApprovalDecisionFailed(approval_id=event.approval_id))
+            return
+        self._tokens.pop(event.approval_id, None)
+        self._bus.emit(ApprovalResolved(approval_id=event.approval_id, execution_id=event.execution_id,
+                                        decision=event.decision))
+        verb = "Approved" if event.decision == "APPROVED" else "Rejected"
+        self._say(f"{verb}: {label}.", NoticeLevel.SUCCESS if verb == "Approved" else NoticeLevel.INFO)
+
+    def _say(self, text: str, level: NoticeLevel = NoticeLevel.INFO) -> None:
+        self._bus.emit(Notice(text=text, level=level))

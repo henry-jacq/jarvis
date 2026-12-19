@@ -116,6 +116,11 @@ Window {
             Toast {
                 anchors { horizontalCenter: parent.horizontalCenter; bottom: footer.top; bottomMargin: 4 }
             }
+
+            ConfirmSheet {
+                objectName: "confirmSheet"
+                anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
+            }
         }
     }
 

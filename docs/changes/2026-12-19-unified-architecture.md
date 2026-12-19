@@ -274,3 +274,46 @@ Built as two parallel branches from step 4 (MCP; desktop and confirmations), mer
   - `min_importance` on the memory context
 - **Errors:** tool output is the same JSON text. Error results now set MCP's `isError`. Any 404 reads `Error: <detail>`, a validation error reads `Error executing tool '<name>': <message>`, and a 403 from the service reads "This approval can only be confirmed on the Jarvis desktop."
 - **Tests:** tool tests run tool → client → REST → facade in-process against a temporary SQLite database (shared `service_client` fixture), with no network. Further tests cover the SDK server itself and every new route and client method. After merging with step 6, 265 tests pass.
+
+### Desktop and confirmations
+
+**The HUD is a client of the engine service.**
+- `jarvis desktop` runs `ensure_service()` (starting `jarvis serve` in the background if needed), loads pending approvals and the 20 most recent jobs over REST, then follows `/api/v1/events` and republishes the typed events on the HUD's own bus. It reloads that state over REST on every reconnect, because a restarted service has no event history.
+- Only engine events are accepted from the network: jobs, executions, approvals, notices, connectors, schedules and memory. The service can never send input to the HUD or approve anything.
+- Every HTTP call runs off the GUI thread.
+- A header chip shows the link state: DEMO, CONNECTING, ONLINE, RECONNECTING or OFFLINE. If the service can't start, the HUD stays up offline and keeps retrying.
+- `--demo` and `--benchmark` keep the offline mock.
+- Home shows a pending-approvals count and a "Review approvals" action. Jobs shows real engine jobs. Connectors reads "No connectors yet" until Phase 4. A new approval opens the HUD and shows a Notice.
+
+**Tool effects.**
+- Every tool declares an `effect`: `none`, `spend`, `message` or `irreversible`. Unknown labels count as irreversible.
+- Tools whose effect is not `none` always need approval, even when an agent's policy allows them, and workflow tool nodes can't run them. This holds for native tool calls (step 6) and `TOOL:` lines alike, because both go through the permission engine.
+- Their approvals are flagged `on_screen_only`, and `ApprovalRequested` carries the flag and a one-line summary of the arguments.
+- Migration `0002` adds `tools.effect` and `execution_approval_requests.on_screen_only`. It skips columns that already exist, so databases adopted from the old `create_all` still upgrade.
+
+**ConfirmToken.**
+- The desktop and the service share a pairing key in the OS keyring (`DESKTOP_PAIRING_KEY`).
+- When the confirmation sheet appears for an on-screen-only approval, the desktop proves the pairing (an HMAC of the approval id; the key never travels) and `POST /api/v1/approvals/{id}/confirm-token` mints a token. The token is single use, bound to that approval, valid for two minutes and kept in memory only.
+- Approving needs the token in `X-Jarvis-Confirm`, checked in the facade. Without it the service refuses with 403, so REST and MCP clients, including an LLM driving MCP, can list and reject these approvals but never approve them. Rejecting needs no token.
+- Generic approvals are unchanged.
+- Limit: any process running as the same Windows user can read the keyring. The guarantee covers API callers, not malware on the machine.
+
+**Confirmation sheet.**
+- One pending approval at a time: the tool, a one-line summary of its arguments, an ON-SCREEN ONLY badge with a warning, and Reject and Approve buttons.
+- Keys go through the same `InputEvent`s gestures and voice will use: Enter decides the focused button, the arrows and Tab switch buttons, and Esc closes the sheet without deciding. An APPROVALS chip in the header reopens it.
+- On-screen-only approvals focus Reject by default, so a stray Enter can't approve a spend.
+- A failed decision leaves the approval pending and says why in one line.
+- Theme tokens only; no colour literals.
+
+**Tests:**
+- 18 new tests cover effects and the always-review rule, the ConfirmToken rules (403 without a token, forged pairing proofs, single use, wrong approval, expiry, rejecting without a token, generic approvals unchanged), the bridge with a fake client, the real QML sheet offscreen, and `--demo` and `--benchmark` staying offline.
+
+**After merging all three parallel branches (steps 5a, 5b and 6):** 283 tests pass, and `jarvis desktop --benchmark 3` runs at about 123 fps.
+
+## Where this leaves Jarvis
+
+All six steps of `docs/ARCHITECTURE.md` are done:
+- **One service:** `jarvis serve` is the engine, on localhost behind a token.
+- **Clients:** the desktop HUD, Claude Desktop (MCP), REST and the CLI.
+- **On-screen approvals:** anything that spends money, sends a message or cannot be undone can only be approved on the HUD's confirmation sheet.
+- **Holodesk Phase 2 (gestures)** builds on this base, once the owner approves starting it.

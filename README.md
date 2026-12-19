@@ -250,11 +250,12 @@ MEMORY: {"scope": "project", "key": "db_engine", "content": "Uses MySQL 8", "imp
 
 The Jarvis desktop app is the assistant you see and talk to: a holographic HUD (Holodesk) with hand-gesture and offline voice control, a provider-agnostic LLM core and connectors for everyday apps. Windows 11 first. The brief, owner decisions and phased plan are in [`docs/holodesk/`](docs/holodesk/).
 
-**Status:** Phase 1 (UI shell) built. No camera, microphone, LLM or network is used yet; jobs, connectors and notices in the HUD are labelled demo data.
+**Status:** Phase 1 (UI shell) built, and the HUD is a client of the engine service. It starts `jarvis serve` if needed, shows real jobs, notices and pending approvals, and opens a confirmation sheet for each approval. Approvals for tools that spend money, send a message or can't be undone are marked ON-SCREEN ONLY and can only be approved here, with a single-use ConfirmToken. No camera or microphone is used yet.
 
 ```bash
 uv run jarvis desktop            # the orb appears bottom-right; click it or press Space
-uv run jarvis desktop --help     # --theme, --on-top, --opaque, --mic, --expanded, --benchmark
+uv run jarvis desktop --demo     # offline mock data, no service needed
+uv run jarvis desktop --help     # --theme, --on-top, --opaque, --mic, --expanded, --demo, --benchmark
 ```
 
 ### Using the HUD
@@ -324,11 +325,11 @@ Tests mirror the package: `tests/kernel/`, `tests/engine/`, `tests/service/`, `t
 
 **Engine (`tests/engine/`, 79 tests):** LLM providers on Pydantic AI, native tool calling with deferred approval, fallback, background workflow job execution, memory decay/eviction, vector retrieval stubs, dynamic workflows, HITL pause/resume, `REVIEW` tool policy gating, graph validation, multi-agent execution, checkpointing, generic queue operations, background job retries, cron scheduling, context building, memory management, conversations, built-in tools, domain events, and migrations that match the models exactly and adopt pre-migration databases.
 
-**Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 142 tests):** event bus (including publishing from worker threads), configuration sources and the app-data folder, SQLite pragmas, keyring secrets, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
+**Desktop and kernel (`tests/desktop/`, `tests/kernel/`, 152 tests):** the service bridge and confirmation sheet, event bus (including publishing from worker threads), configuration sources and the app-data folder, SQLite pragmas, keyring secrets, input mapping, HUD state reducer, theme validation and hot reload, settings, window geometry, shader freshness, no colour literals in QML, and the real QML driven offscreen through every panel. No camera, microphone, network or MySQL needed.
 
 **Service, client, MCP and CLI (37 tests):** the REST endpoints end to end, token auth, the event stream (replay and live domain events), the single-instance lock, the Python client against a real service on a loopback port, the MCP tools against a temporary database, command dispatch, and the `db`, `secrets`, `serve`, `status` and `token` commands.
 
-**258 tests, ~19s.**
+**283 tests, ~40s.**
 
 ---
 

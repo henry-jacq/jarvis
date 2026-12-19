@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Text, DateTime, JSON, ForeignKey, Integer, Float
+from sqlalchemy import Boolean, Column, String, Text, DateTime, JSON, ForeignKey, Integer, Float
+from sqlalchemy import false as sa_false
 from jarvis.kernel.db import Base
 
 def generate_uuid():
@@ -71,6 +72,9 @@ class ExecutionApprovalRequest(Base):
     tool_name = Column(String(255), nullable=True)
     tool_args = Column(JSON, nullable=True, default=dict)
     status = Column(String(50), nullable=False, default="PENDING") # PENDING, APPROVED, REJECTED
+    # True when the gated tool spends money, sends a message or is irreversible: only the
+    # desktop confirmation sheet (with a ConfirmToken) can approve it.
+    on_screen_only = Column(Boolean, nullable=False, default=False, server_default=sa_false())
     reviewer_feedback = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now)
     resolved_at = Column(DateTime(timezone=True), nullable=True)

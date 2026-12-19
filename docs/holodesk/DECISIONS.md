@@ -6,7 +6,7 @@ Last updated 2026-12-19. These override the original BRIEF.md where they differ.
 - Plan written 2026-12-17 (see PLAN.md). **Approved by the owner on 2026-12-18.**
 - Code lives in the Jarvis repo as one codebase (owner decision, 2026-12-19): the `holodesk/` package sits next to the agent runtime in `app/` and shares the repo's `pyproject.toml`, `uv.lock`, `.venv` and `tests/`.
 - Phase 1, the UI shell only, was built on 2026-12-19 and meets its exit criteria on the dev laptop (about 143 fps on Intel UHD integrated graphics). Awaiting the owner's review before Phase 2 (gestures) starts.
-- 2026-12-19: the owner asked to unify Holodesk and the agent runtime. The target architecture is in `docs/ARCHITECTURE.md`, **approved by the owner on 2026-12-19**; its migration steps come before Phase 2.
+- 2026-12-19: the owner asked to unify Holodesk and the agent runtime. The target architecture is in `docs/ARCHITECTURE.md`, **approved by the owner on 2026-12-19**; all six migration steps were completed on 2026-12-19 (one engine service; the HUD, MCP, REST and CLI are clients; on-screen ConfirmToken approvals; Pydantic AI providers; SQLite by default). Phase 2 (gestures) builds on it.
 
 ## Owner decisions (2026-12-17)
 - Primary OS: **Windows 11**. macOS second, Linux best effort.

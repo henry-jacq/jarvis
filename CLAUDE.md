@@ -11,7 +11,7 @@ One codebase, one environment, one test suite, one package (`jarvis`) and one co
 - **`tests/`**: mirrors the package (`kernel/`, `engine/`, `service/`, `mcp/`, `desktop/`, `test_cli.py`).
 - **`docs/`**: `ARCHITECTURE.md` (target architecture), `docs/changes/` (change summaries) and `docs/holodesk/` (Holodesk brief, decisions, plan).
 
-**Architecture upgrade:** the owner chose to unify Holodesk and the engine (one engine service, Pydantic AI under the provider registry, SQLite by default). The plan is `docs/ARCHITECTURE.md`, **approved 2026-12-19**; work through its migration steps in order, one commit each, tests green. **Jarvis** is the main name everywhere (desktop app included); Holodesk appears only as subtext.
+**Architecture upgrade:** the owner chose to unify Holodesk and the engine (one engine service, Pydantic AI under the provider registry, SQLite by default). The plan is `docs/ARCHITECTURE.md`, **approved 2026-12-19, all six migration steps done 2026-12-19** (see `docs/changes/2026-12-19-unified-architecture.md`). **Jarvis** is the main name everywhere (desktop app included); Holodesk appears only as subtext.
 
 The owner wants a single codebase: do not split parts of it into sub-projects with their own `pyproject.toml`, lockfile, virtualenv or test suite.
 
@@ -19,7 +19,8 @@ The owner wants a single codebase: do not split parts of it into sub-projects wi
 - `uv sync`: create `.venv` (Python 3.12) with every locked dependency. The old pip `venv/` (Python 3.11) and `requirements.txt` are gone; don't recreate them.
 - `uv run pytest`: all tests. Qt tests use the offscreen platform; no test needs a camera, mic, network or MySQL. `tests/conftest.py` points `JARVIS_HOME` at a temp folder and swaps in an in-memory keyring, so tests never touch real user data or credentials.
 - `uv run jarvis serve`: the engine service (REST API at http://localhost:8000/docs, live events at `/api/v1/events`). It binds 127.0.0.1, runs one instance per user (lock in `JARVIS_HOME`), and every API route needs the service token from the keyring (`uv run jarvis token`). `uv run jarvis status` checks it. Other processes talk to it through `jarvis.client` (`JarvisClient`, `ensure_service`). `uv run jarvis mcp`: the MCP server for Claude Desktop.
-- `uv run jarvis desktop`: the desktop HUD (`--help` for flags; `--benchmark 20` measures frame rate and exits).
+- `uv run jarvis desktop`: the desktop HUD, a client of the engine service (starts it if needed). `--demo` uses offline mock data; `--benchmark 20` measures frame rate offline and exits; `--help` for the rest.
+- Tools declare an `effect` (`none`, `spend`, `message`, `irreversible`); anything but `none` always needs approval, flagged on-screen only, and only a ConfirmToken minted for the desktop's confirmation sheet can approve it (`jarvis/engine/policy/confirm.py`).
 - `uv run jarvis db init` / `jarvis db upgrade` / `jarvis db seed`: create the database / apply migrations / load demo data. After changing ORM models, generate a migration with `uv run jarvis db revision -m "..."` and review it; a test fails if models and migrations drift.
 - `uv run jarvis secrets set|list|import|delete`: API keys in the OS keyring. Read secrets with `jarvis.kernel.secrets.get_secret`, never from `Settings` or `os.environ`.
 - `uv run jarvis worker`, `uv run jarvis admin ...`.
@@ -35,7 +36,7 @@ Read these before changing anything in `jarvis/desktop/` or the assistant featur
 - `docs/holodesk/PLAN.md`: the full implementation plan (stack, architecture, data flow, roadmap, risks, open questions).
 
 ### Working rules
-- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` (approved) comes before Phase 2. Ask before starting Phase 2.
+- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` is done. Ask before starting Phase 2.
 - Build one phase at a time; each phase must end runnable and demo-able, with the exit criteria in PLAN.md.
 - Primary target: Windows 11. Python 3.12, `uv` with a hashed lockfile.
 - Desktop code (UI, gesture/voice/keyboard input, themes) lives in `jarvis/desktop/`; connectors, jobs, LLM and memory belong in `jarvis/engine/`; shared events and the bus in `jarvis/kernel/`. Each layer testable alone.

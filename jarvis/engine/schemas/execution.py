@@ -51,6 +51,8 @@ class ApprovalRequestResponse(BaseModel):
     tool_name: Optional[str]
     tool_args: Optional[Dict[str, Any]]
     status: str
+    #: Only the desktop confirmation sheet (with a ConfirmToken) can approve this one.
+    on_screen_only: bool = False
     reviewer_feedback: Optional[str]
     created_at: datetime
     resolved_at: Optional[datetime]

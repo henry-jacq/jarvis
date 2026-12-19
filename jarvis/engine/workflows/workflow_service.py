@@ -11,6 +11,7 @@ from jarvis.engine.models.workflows import (
 )
 from jarvis.engine.models.executions import ExecutionApprovalRequest
 from jarvis.engine.schemas.workflow import WorkflowCreate, WorkflowVersionCreate
+from jarvis.engine.policy.effects import is_on_screen_only
 
 class WorkflowService:
     def __init__(self, db: Session):
@@ -169,7 +170,8 @@ class WorkflowService:
             request_type=request_type,
             tool_name=tool_name,
             tool_args=tool_args,
-            status="PENDING"
+            status="PENDING",
+            on_screen_only=is_on_screen_only(self.db, tool_name),
         )
         self.db.add(req)
         self.db.commit()

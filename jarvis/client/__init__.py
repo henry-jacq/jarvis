@@ -452,3 +452,40 @@ def ensure_service(timeout: float = 30.0, base_url: str | None = None) -> str:
             )
         time.sleep(0.25)
     raise ServiceUnavailable(f"Jarvis service did not become healthy at {url} within {timeout:.0f}s")
+
+
+# ── desktop confirmations (step 5b) ─────────────────────────────────────────
+# Kept in one block, apart from the general client above. Only the desktop app
+# uses this: it holds the pairing key, so it alone can mint ConfirmTokens.
+
+
+class DesktopClient(JarvisClient):
+    """The desktop's client: approvals that need on-screen confirmation."""
+
+    def mint_confirm_token(self, approval_id: str) -> str:
+        """Ask the service for a single-use ConfirmToken for `approval_id` (needs the pairing key)."""
+        from jarvis.engine.policy.confirm import pairing_proof
+
+        response = self._call(
+            "POST",
+            f"{API}/approvals/{approval_id}/confirm-token",
+            headers={"X-Jarvis-Pairing": pairing_proof(approval_id)},
+        )
+        return str(response["confirm_token"])
+
+    def decide_confirmed(
+        self,
+        execution_id: str,
+        approval_id: str,
+        decision: str,
+        confirm_token: str | None = None,
+        feedback: str | None = None,
+    ) -> ExecutionResponse:
+        """Like `decide_approval`, sending the ConfirmToken an on-screen-only approval needs."""
+        headers = {"X-Jarvis-Confirm": confirm_token} if confirm_token else {}
+        path = f"{API}/executions/{execution_id}/approvals/{approval_id}/decision"
+        body = {"decision": decision, "feedback": feedback}
+        return self._one(ExecutionResponse, self._call("POST", path, json=body, headers=headers))
+
+
+__all__ += ["DesktopClient"]

@@ -50,6 +50,7 @@ class ToolRegistry:
         """
         for tool_name, tool_info in BUILTIN_TOOL_MAP.items():
             existing = self.db.query(Tool).filter(Tool.name == tool_name).first()
+            effect = tool_info.get("effect", "none")
             if not existing:
                 tool = Tool(
                     name=tool_name,
@@ -57,9 +58,12 @@ class ToolRegistry:
                     input_schema=tool_info["input_schema"],
                     runtime="builtin",
                     risk_level=tool_info["risk_level"],
+                    effect=effect,
                     status="active"
                 )
                 self.db.add(tool)
+            elif existing.effect != effect:
+                existing.effect = effect  # the code's declaration is authoritative for builtin tools
         self.db.commit()
 
     # ── sandbox & validation ───────────────────────────────────────────────

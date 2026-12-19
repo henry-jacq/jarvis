@@ -18,7 +18,12 @@ PanelPage {
         return qsTr("Good evening.")
     }
 
-    readonly property var actions: [
+    // Demo mode keeps the mock actions; live mode talks to the engine service.
+    readonly property var actions: Hud.live ? [
+        { label: qsTr("Review approvals (%1)").arg(Hud.pendingApprovals), key: "", command: "" },
+        { label: qsTr("Next theme"), key: "T", command: "cycle_theme" },
+        { label: Hud.alwaysOnTop ? qsTr("Unpin from top") : qsTr("Pin on top"), key: "P", command: "toggle_pin" }
+    ] : [
         { label: qsTr("Run a mock job"), key: "J", command: "mock_job" },
         { label: qsTr("Show a mock notice"), key: "N", command: "mock_notice" },
         { label: qsTr("Next theme"), key: "T", command: "cycle_theme" },
@@ -26,7 +31,14 @@ PanelPage {
     ]
 
     count: actions.length
-    onActivated: (i) => { if (i >= 0) Hud.command(actions[i].command) }
+    onActivated: (i) => {
+        if (i < 0)
+            return
+        if (actions[i].command)
+            Hud.command(actions[i].command)
+        else
+            Hud.showApprovals()
+    }
 
     Timer {
         interval: 1000
@@ -66,6 +78,7 @@ PanelPage {
             Repeater {
                 model: [
                     { label: qsTr("Jobs running"), value: String(Hud.runningJobs), tone: Hud.runningJobs > 0 ? "running" : "dim" },
+                    { label: qsTr("Approvals"), value: String(Hud.pendingApprovals), tone: Hud.pendingApprovals > 0 ? "warning" : "dim" },
                     { label: qsTr("Connected"), value: Hud.connectedConnectors + " / " + Hud.totalConnectors, tone: Hud.connectedConnectors > 0 ? "success" : "dim" },
                     { label: qsTr("Microphone"), value: Hud.micLive ? qsTr("Live") : qsTr("Off"), tone: Hud.micLive ? "danger" : "dim" }
                 ]
@@ -73,7 +86,7 @@ PanelPage {
                 HudCard {
                     id: stat
                     required property var modelData
-                    width: (stats.width - 2 * stats.spacing) / 3
+                    width: (stats.width - 3 * stats.spacing) / 4
                     height: 66
 
                     HudText {
@@ -120,6 +133,7 @@ PanelPage {
                         text: action.modelData.label
                     }
                     Chip {
+                        visible: action.modelData.key !== ""
                         anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
                         text: action.modelData.key
                     }

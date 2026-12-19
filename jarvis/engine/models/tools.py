@@ -19,6 +19,8 @@ class Tool(Base):
     output_schema = Column(JSON, nullable=True, default=dict)
     runtime = Column(String(100), nullable=False, default="builtin") # e.g. builtin, python, mcp
     risk_level = Column(String(50), nullable=False, default="LOW") # LOW, MEDIUM, HIGH, CRITICAL
+    # none, spend, message, irreversible (jarvis.engine.policy.effects); anything but none is on-screen only
+    effect = Column(String(20), nullable=False, default="none", server_default="none")
     status = Column(String(50), nullable=False, default="active")
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

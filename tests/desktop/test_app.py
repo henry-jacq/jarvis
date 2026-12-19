@@ -28,6 +28,9 @@ async def test_build_wires_the_layers(qapp, tmp_path: Path) -> None:  # noqa: AN
         assert app.theme.theme_id == "jarvis-ember"
         assert app.hud.property("opaque") is True
         assert app.audio.source == "fake"  # the microphone stays closed unless asked for
+        # Live by default: follows the engine service (started in run(), not here).
+        assert app.live and app.mock is None and app.service is not None
+        assert app.hud.property("live") is True
         app.hud.quitRequested.emit()
         assert app._quit.is_set()
     finally:
@@ -58,3 +61,15 @@ def test_settings_from_before_the_rename_are_adopted_once(tmp_path: Path) -> Non
     _adopt_legacy_settings(new)  # never overwrites newer settings
     assert new.read_text(encoding="utf-8") == '{"always_on_top": false}'
     assert legacy.exists()  # copied, not moved
+
+
+async def test_demo_and_benchmark_stay_offline(qapp, tmp_path: Path) -> None:  # noqa: ANN001
+    for flags in (["--demo"], ["--benchmark", "1"]):
+        app = DesktopApp(qapp, parse_args(["--config-dir", str(tmp_path), *flags]))
+        app._build()
+        try:
+            assert not app.live and app.service is None and app.mock is not None
+            assert app.hud.property("serviceLabel") == "DEMO"
+        finally:
+            app._fps_timer.stop()
+            app.engine.deleteLater()
