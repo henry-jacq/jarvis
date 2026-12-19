@@ -6,6 +6,7 @@ from jarvis.engine.facade import Jarvis
 from jarvis.engine.schemas.execution import ExecutionResponse
 from jarvis.engine.schemas.workflow import (
     ExecutionCheckpointResponse,
+    WorkflowGraphResponse,
     WorkflowCreate,
     WorkflowExecutionRequest,
     WorkflowResponse,
@@ -30,6 +31,18 @@ def list_workflows(jarvis: Jarvis = Depends(get_jarvis)):
 @router.get("/{workflow_id}", response_model=WorkflowResponse)
 def get_workflow(workflow_id: str, jarvis: Jarvis = Depends(get_jarvis)):
     return jarvis.get_workflow(workflow_id)
+
+
+@router.get("/{workflow_id}/graph", response_model=WorkflowGraphResponse)
+def get_workflow_graph(workflow_id: str, jarvis: Jarvis = Depends(get_jarvis)):
+    workflow, version, details = jarvis.workflow_graph(workflow_id)
+    return {
+        "workflow": workflow,
+        "version": version.version if version else None,
+        "nodes": details.get("nodes", []),
+        "edges": details.get("edges", []),
+        "agent_bindings": details.get("bindings", []),
+    }
 
 
 @router.post("/{workflow_id}/versions", response_model=WorkflowVersionResponse)

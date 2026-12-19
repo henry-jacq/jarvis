@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends
 
@@ -22,6 +22,11 @@ def list_agents(jarvis: Jarvis = Depends(get_jarvis)):
 @router.get("/{agent_id}", response_model=AgentResponse)
 def get_agent(agent_id: str, jarvis: Jarvis = Depends(get_jarvis)):
     return jarvis.get_agent(agent_id)
+
+
+@router.get("/{agent_id}/active-version", response_model=Optional[AgentVersionResponse])
+def get_active_agent_version(agent_id: str, jarvis: Jarvis = Depends(get_jarvis)):
+    return jarvis.active_agent_version(jarvis.get_agent(agent_id))
 
 
 @router.post("/{agent_id}/versions", response_model=AgentVersionResponse)

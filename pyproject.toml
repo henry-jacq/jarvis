@@ -24,6 +24,7 @@ dependencies = [
     "websockets>=13",
     "pydantic-ai-slim[anthropic,google,openai]>=2.82.0",
     "httpx2>=2.18",
+    "mcp>=1.10",
 ]
 
 [project.scripts]

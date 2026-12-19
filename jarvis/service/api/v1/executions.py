@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -56,8 +56,13 @@ def submit_execution(payload: ExecutionRequest, jarvis: Jarvis = Depends(get_jar
 
 
 @router.get("", response_model=List[ExecutionResponse])
-def list_executions(jarvis: Jarvis = Depends(get_jarvis)):
-    return jarvis.list_executions()
+def list_executions(
+    status: Optional[str] = None,
+    type: Optional[str] = None,
+    limit: Optional[int] = None,
+    jarvis: Jarvis = Depends(get_jarvis),
+):
+    return jarvis.list_executions(status=status, type=type, limit=limit)
 
 
 @router.get("/{execution_id}", response_model=ExecutionResponse)

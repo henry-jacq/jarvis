@@ -254,3 +254,23 @@ Every LLM provider now runs on Pydantic AI, and LangGraph and LangChain are gone
 Checked by hand on a scratch SQLite home:
 - An agent on the mock provider with a tool runs in native mode and completes.
 - An agent pointed at an unreachable Ollama falls back to mock, with the reason recorded.
+
+## Step 5: surfaces become clients
+
+Built as two parallel branches from step 4 (MCP; desktop and confirmations), merged one after the other.
+
+### MCP
+- **Official SDK:** the MCP server runs on the official MCP Python SDK (a low-level `Server` over stdio). The server name is still `jarvis-mcp-server`, and the 38 tools keep their names, descriptions and input schemas byte for byte. Claude Desktop's entry is unchanged (`jarvis.exe` with args `["mcp"]`, or the `mcp_server.py` shim).
+- **Defined once:** each tool lives in `jarvis/mcp/tools.py` as one spec (name, description, schema, service call, result), so the tool list and the dispatch cannot drift. A test checks for 38 unique tools, each with a handler.
+- **A thin client:** tools reach the engine only through `jarvis.client.JarvisClient`. The first call starts the service with `ensure_service()` if it isn't running (a cold start takes a few seconds), and a lost service is reconnected once. The MCP server no longer opens the database or spawns worker processes; background jobs run on the service's embedded worker (`worker_spawned` stays `false`).
+- **New REST routes**, all through the facade, each with a client method:
+  - `GET /api/v1/workers`
+  - `GET /agents/{id}/active-version`
+  - `GET /workflows/{id}/graph`
+  - `GET /conversations`
+  - `GET /memory/search`
+  - `POST /memory/decay`
+  - filters on executions (`status`, `type`, `limit`), jobs (`status`, `limit`) and audit (`agent_id`, `tool_name`)
+  - `min_importance` on the memory context
+- **Errors:** tool output is the same JSON text. Error results now set MCP's `isError`. Any 404 reads `Error: <detail>`, a validation error reads `Error executing tool '<name>': <message>`, and a 403 from the service reads "This approval can only be confirmed on the Jarvis desktop."
+- **Tests:** tool tests run tool → client → REST → facade in-process against a temporary SQLite database (shared `service_client` fixture), with no network. Further tests cover the SDK server itself and every new route and client method. After merging with step 6, 265 tests pass.
