@@ -24,6 +24,7 @@ from jarvis.desktop.config.theme import available_themes
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.config import HOME_ENV, jarvis_home
 from jarvis.kernel.events import InputEvent, InputKind, InputSource
+from jarvis.desktop.gesture.controller import GestureController
 from jarvis.desktop.input.audio import LevelMeter
 from jarvis.desktop.input.mock_source import MockSource
 from jarvis.desktop.service_bridge import ServiceBridge
@@ -48,6 +49,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--opaque", action="store_true", help="opaque panel, for systems without transparency")
     p.add_argument("--mic", action="store_true", help="drive the waveform from the microphone level")
     p.add_argument("--expanded", action="store_true", help="start with the panel open")
+    p.add_argument("--gestures", action="store_true",
+                   help="turn on hand gestures through the webcam (remembered; G toggles them)")
+    p.add_argument("--get-gesture-model", action="store_true",
+                   help="download and verify the hand model for gestures (about 8 MB), then exit")
     p.add_argument("--demo", action="store_true",
                    help="offline demo data instead of the engine service (benchmarks always use it)")
     p.add_argument("--config-dir", type=Path, help=f"where {SETTINGS_FILE} lives (default: the Jarvis app-data folder)")
@@ -124,13 +129,18 @@ class DesktopApp:
             self.settings.opaque = True
         if args.mic:
             self.settings.audio_source = "mic"
+        if args.gestures:
+            self.settings.gestures_enabled = True
 
         self.theme = ThemeController(self.settings.theme)
         self.settings.theme = self.theme.theme_id
         self.audio = LevelMeter(self.bus)
         # Live mode follows the engine service; --demo and benchmarks use the offline mock.
         self.live = not (args.demo or args.benchmark)
-        self.hud = HudBridge(self.bus, self.theme, self.settings, self.store, audio=self.audio, live=self.live)
+        # The camera never opens in --demo or benchmark runs.
+        self.gestures = GestureController(self.bus) if self.live else None
+        self.hud = HudBridge(self.bus, self.theme, self.settings, self.store, audio=self.audio, live=self.live,
+                             gestures=self.gestures)
         self.mock = None if self.live else MockSource(self.bus)
         self.service = ServiceBridge(self.bus) if self.live else None
         self.stats = FrameStats()
@@ -169,6 +179,8 @@ class DesktopApp:
         self.window_ctl.show()
         if self.service is not None:
             self.service.start()  # connects in the background; the HUD shows its state
+        if self.gestures is not None and self.settings.gestures_enabled:
+            self.settings.gestures_enabled = self.gestures.set_enabled(True)
         if self.args.expanded:
             self.bus.emit(InputEvent(kind=InputKind.SELECT, source=InputSource.KEYBOARD))
         if self.args.benchmark:
@@ -179,6 +191,10 @@ class DesktopApp:
 
         self._fps_timer.stop()
         self.audio.stop()
+        if self.gestures is not None:
+            enabled = self.settings.gestures_enabled
+            self.gestures.stop()
+            self.settings.gestures_enabled = enabled  # remembered for next start
         if self.mock is not None:
             await self.mock.stop()
         if self.service is not None:
@@ -201,8 +217,25 @@ class DesktopApp:
         self.quit(0 if passed else 1)
 
 
+def get_gesture_model() -> int:
+    from jarvis.desktop.gesture.model import ModelError, ensure_model, model_path
+
+    try:
+        path = ensure_model(download=True)
+    except (ModelError, OSError) as exc:
+        print(f"Gesture model not installed: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # network errors from httpx
+        print(f"Gesture model not installed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Gesture model ready (SHA-256 verified): {path or model_path()}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.get_gesture_model:
+        return get_gesture_model()
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",

@@ -84,6 +84,7 @@ class Command(StrEnum):
     TOGGLE_PIN = "toggle_pin"
     TOGGLE_FPS = "toggle_fps"
     TOGGLE_MIC = "toggle_mic"
+    TOGGLE_CAMERA = "toggle_camera"
     TOGGLE_OPAQUE = "toggle_opaque"
     CYCLE_THEME = "cycle_theme"
     QUIT = "quit"
@@ -300,3 +301,23 @@ def event_from_json(envelope: dict[str, object]) -> Event:
     if not isinstance(data, dict):
         raise ValueError("Event data must be an object")
     return cls.model_validate(data)
+
+
+# --- Camera (gesture input) ---------------------------------------------------
+
+
+class CameraState(StrEnum):
+    OFF = "off"
+    STARTING = "starting"
+    LIVE = "live"
+    NO_CAMERA = "no_camera"
+    OPEN_FAILED = "open_failed"
+    MODEL_MISSING = "model_missing"
+    ERROR = "error"
+
+
+class CameraStatus(Event):
+    """Local to the desktop: the gesture camera's state (drives the CAM LIVE privacy indicator)."""
+
+    state: CameraState
+    detail: str = ""

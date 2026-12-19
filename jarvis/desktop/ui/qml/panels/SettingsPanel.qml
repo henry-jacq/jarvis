@@ -12,6 +12,7 @@ PanelPage {
         { label: qsTr("Always on top"), value: Hud.alwaysOnTop ? qsTr("On") : qsTr("Off"), key: "P", command: "toggle_pin" },
         { label: qsTr("Frame-rate meter"), value: Hud.showFps ? qsTr("On") : qsTr("Off"), key: "F3", command: "toggle_fps" },
         { label: qsTr("Waveform source"), value: Hud.audioSource === "mic" ? qsTr("Microphone, level only") : qsTr("Synthetic"), key: "M", command: "toggle_mic" },
+        { label: qsTr("Gesture camera"), value: Hud.camLive ? qsTr("Live") : (Hud.gesturesEnabled ? qsTr("Starting") : qsTr("Off")), key: "G", command: "toggle_camera" },
         { label: qsTr("Panel"), value: Hud.opaque ? qsTr("Opaque") : qsTr("Glass"), key: "O", command: "toggle_opaque" },
         { label: qsTr("Theme"), value: Theme.name, key: "T", command: "cycle_theme" }
     ]

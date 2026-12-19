@@ -153,7 +153,7 @@ Window {
         time: win.clock
         level: Hud.level
         listening: Hud.listening
-        live: Hud.micLive
+        live: Hud.sensorLive
         onTapped: Hud.pointer(Hud.expanded ? "wake" : "select")
         onDragStarted: win.startSystemMove()
     }

@@ -26,6 +26,8 @@ class UiSettings(BaseModel):
     show_fps: bool = False
     #: "fake" draws a synthetic waveform; "mic" reads the microphone level locally.
     audio_source: Literal["fake", "mic"] = "fake"
+    #: Hand gestures through the webcam (off by default; `--gestures` or G turns them on).
+    gestures_enabled: bool = False
     #: Opaque panel instead of a translucent window, for systems without compositing.
     opaque: bool = False
     #: Last screen position of the collapsed orb (top-left, logical pixels).

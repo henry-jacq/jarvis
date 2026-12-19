@@ -95,6 +95,7 @@ Item {
         spacing: Theme.size.spacing * 0.5
 
         Chip { visible: Hud.micLive; text: qsTr("MIC LIVE"); tone: "danger" }
+        Chip { objectName: "camChip"; visible: Hud.camLive; text: qsTr("CAM LIVE"); tone: "danger" }
         Chip {
             objectName: "approvalsChip"
             visible: Hud.pendingApprovals > 0
