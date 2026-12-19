@@ -1,0 +1,64 @@
+# Gesture recognition settings (Phase 2). Hot-reloaded like the theme.
+# Distances are in hand sizes (wrist to middle-finger knuckle) or fractions of the frame.
+# Defaults match docs/holodesk/PHASE2.md; step 4 calibration tunes them on real hands.
+
+enabled = false            # `jarvis desktop --gestures` or G turns gestures on
+
+[camera]
+index = 0
+target_fps = 60
+max_hands = 2
+mirror_x = true            # SWIPE_LEFT and MOVE dx follow your own left and right
+min_hand_score = 0.5
+
+[arming]
+armed_timeout = 8.0        # seconds without a gesture before only WAKE works again
+
+[filter]                   # One Euro filter on landmarks
+min_cutoff = 1.5
+beta = 8.0
+d_cutoff = 1.0
+
+[pose]                     # enter / exit thresholds (hysteresis)
+open_enter = 0.75
+open_exit = 0.55
+fist_enter = 0.75
+fist_exit = 0.55
+point_enter = 0.7
+point_exit = 0.5
+pinch_enter = 0.25         # thumb tip to index tip, in hand sizes
+pinch_exit = 0.40
+curled_ratio = 0.75         # wrist-to-tip over wrist-to-pip: curled finger
+extended_ratio = 1.25       # ... and a straight one
+
+[wake]                     # open palm, held still
+hold = 0.30
+max_motion = 0.05
+require_palm_facing = false
+palm_sign = 1
+cooldown = 1.0
+
+[swipe]                    # open hand moving sideways
+distance = 0.25
+window = 0.40
+max_slope = 0.5
+cooldown = 0.6
+
+[pinch]                    # pinch, then release = SELECT
+min_hold = 0.08
+max_hold = 1.5
+cooldown = 0.3
+
+[fist]                     # held still = DISMISS; moved = drag (MOVE)
+dismiss_hold = 0.50
+drag_start = 0.03
+move_deadzone = 0.002
+cooldown = 1.0
+
+[point]                    # index only, moved up or down = focus
+distance = 0.08
+window = 0.40
+cooldown = 0.25
+
+[zoom]                     # two open hands
+step = 0.5
