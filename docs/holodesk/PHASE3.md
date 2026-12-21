@@ -192,4 +192,4 @@ Tests: 71 new (65 in `tests/engine/assistant/`, 6 in `tests/service/test_assista
   - **Prompt changes:**
     - the intent guide now sends work on files and documents to `task.run`, sets the job `status` when the user names one, and always gives a `key` to forget;
     - a panel request that names no panel is filled in from the user's words.
-  - **Still open:** the fallback exit criterion needs Ollama, which isn't installed. Without it, Gemini errors that outlast the retries produce the one-line offline reply.
+  - **Fallback exit criterion: PENDING (owner's call, 2026-12-21).** It needs Ollama, which isn't installed. Until it's tested, Gemini errors that outlast the retries produce the one-line offline reply. To finish it: install Ollama, run `ollama pull llama3.2`, then make Gemini unreachable and check that the reply comes from Ollama with the fallback tag.
