@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 import tomllib
 from pathlib import Path
 
@@ -71,10 +73,12 @@ def test_intent_schema_rejects_unknown_intents_and_checks_entities() -> None:
 @pytest.fixture
 def real_models(monkeypatch):
     """The owner's configured providers and keys: the real keyring and default assistant settings."""
-    keyring.set_keyring(keyring.core.init_backend())
+    keyring.core.init_backend()  # installs the detected OS backend (returns None)
     for name in ("ASSISTANT_PROVIDER", "ASSISTANT_FALLBACK_PROVIDER", "ASSISTANT_MODEL"):
         monkeypatch.setattr(settings, name, type(settings).model_fields[name].default)
     reload_providers()
+    # Gemini's free tier allows 15 requests a minute; pace the suite so it stays under that.
+    time.sleep(float(os.environ.get("JARVIS_LIVE_LLM_PACE_S", "4.5")))
     yield
     keyring.set_keyring(TEST_KEYRING)
     reload_providers()
@@ -91,3 +95,13 @@ def test_utterance_understood_by_the_real_model(case, real_models) -> None:
     if "expression" in case:
         assert to_schedule_expression(str(result.intent.entities.get("when", ""))) == case["expression"]
     print(f"{result.provider}{' (fallback)' if result.fallback else ''}: {result.text}")
+
+
+def test_a_panel_request_without_a_panel_is_filled_from_the_words() -> None:
+    from jarvis.engine.assistant.agent import fill_from_utterance
+
+    bare = Intent(intent="hud.show_panel", entities={}, confidence=0.9, reply="Right away, sir.")
+    assert fill_from_utterance(bare, "Show me the jobs panel").entities == {"panel": "jobs"}
+    assert fill_from_utterance(bare, "show me something").entities == {}
+    named = Intent(intent="hud.show_panel", entities={"panel": "usage"}, confidence=0.9)
+    assert fill_from_utterance(named, "open the jobs panel").entities == {"panel": "usage"}

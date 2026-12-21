@@ -29,7 +29,7 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Text
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 
-from jarvis.engine.assistant.intents import INTENT_GUIDE, INTENTS, Intent
+from jarvis.engine.assistant.intents import HUD_PANELS, INTENT_GUIDE, INTENTS, Intent
 from jarvis.engine.assistant.persona import Persona
 from jarvis.engine.assistant.usage import IST
 from jarvis.engine.llm import LLMProviderError, LLMRequest, get_provider
@@ -244,8 +244,20 @@ class AssistantAgent:
             return Understanding(intent=Intent(intent="unknown", confidence=0.0), text=shown,
                                  error=f"{type(exc).__name__}: {exc}", attempts=attempts)
         show(intent.reply or "", final=True)
+        intent = fill_from_utterance(intent, text)
         return Understanding(intent=intent, text=shown, model=model_name or "", input_tokens=input_tokens,
                              output_tokens=output_tokens, attempts=attempts)
 
 
-__all__ = ["AssistantAgent", "Understanding", "build_history", "build_system_prompt", "DEFAULT_GEMINI_MODEL"]
+
+def fill_from_utterance(intent: Intent, text: str) -> Intent:
+    """Fill an entity the model left out when the user's own words settle it (a panel request naming no panel)."""
+    if intent.intent == "hud.show_panel" and not intent.entities.get("panel"):
+        words = {w.strip(".,:;!?'\"").lower() for w in text.split()}
+        panel = next((p for p in HUD_PANELS if p in words), None)
+        if panel is not None:
+            return intent.model_copy(update={"entities": {**intent.entities, "panel": panel}})
+    return intent
+
+
+__all__ = ["fill_from_utterance", "AssistantAgent", "Understanding", "build_history", "build_system_prompt", "DEFAULT_GEMINI_MODEL"]

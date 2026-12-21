@@ -112,18 +112,25 @@ ENTITY_MODELS: dict[str, type[_Entities]] = {
 
 #: The intent list given to the model (instructions, not persona text).
 INTENT_GUIDE: dict[str, str] = {
-    "chat": "Small talk or a question you can answer yourself. entities: {}",
+    "chat": "Small talk or a question you can answer from general knowledge. Not for work on files, documents or the web. entities: {}",
     "hud.show_panel": f"Open a HUD panel. entities: {{panel: one of {', '.join(HUD_PANELS)}}}",
-    "job.list": "List background jobs. entities: {status?: queued|running|failed|completed|cancelled}",
+    "job.list": "List background jobs. entities: {status?: queued|running|failed|completed|cancelled; set it whenever the user names one}",
     "job.status": "Status of one job. entities: {job?: id or words from its title; omit for the latest}",
     "job.cancel": "Cancel a job. entities: {job?: id or words from its title; omit for the latest}",
-    "task.run": "Have an agent do a piece of work. entities: {task: what to do, background?: true for long work}",
+    "task.run": (
+        "Have an agent do a piece of work: summarise, read, write, research, analyse or tidy something "
+        "(files, documents, the README, the web). Agents can open the files, so never ask for them. "
+        "entities: {task: what to do, background?: true for long work}"
+    ),
     "routine.create": (
         "Schedule recurring work. entities: {task: what to do, when: the timing in the user's words, "
         "e.g. 'every weekday at 9', name?: short label}"
     ),
     "memory.remember": "Remember a fact. entities: {key: short snake_case label, content: the fact}",
-    "memory.forget": "Forget a remembered fact. entities: {key: its label}",
+    "memory.forget": (
+        "Forget a remembered fact. entities: {key: its short snake_case label, e.g. 'favourite_editor'; "
+        "always give one, guessed from the user's words if no memory matches}"
+    ),
     "approval.list": "List pending approvals (actions paused until the user decides). entities: {}",
     "system.status": "Report Jarvis's own status (agents, jobs, routines). entities: {}",
     "connector.request": (

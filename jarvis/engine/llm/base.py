@@ -19,6 +19,8 @@ from typing import Any, ClassVar, Coroutine, Dict, List, Optional, Sequence, Typ
 
 import httpx2
 from pydantic_ai.direct import model_request
+from pydantic_ai.retries import AsyncHTTPX2TenacityTransport, RetryConfig, wait_retry_after
+from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UserError
 from pydantic_ai.messages import (
     ModelMessage,
@@ -231,8 +233,16 @@ class LLMProvider:
     # ── helpers ──────────────────────────────────────────────────────────
 
     def http_client(self) -> httpx2.AsyncClient:
-        """A fresh HTTP client per request (each sync call runs its own event loop)."""
-        return httpx2.AsyncClient(timeout=self.config.timeout, headers=dict(self.config.headers))
+        """A fresh HTTP client per request (each sync call runs its own event loop).
+
+        Brief provider hiccups (429 rate limits, 5xx "high demand") are retried a couple of
+        times with short waits before the error reaches the fallback logic.
+        """
+        return httpx2.AsyncClient(
+            timeout=self.config.timeout,
+            headers=dict(self.config.headers),
+            transport=AsyncHTTPX2TenacityTransport(config=retry_config(), validate_response=_raise_if_retryable),
+        )
 
     def model_settings(self, request: LLMRequest) -> ModelSettings:
         """Settings common to every provider type; subclasses add their own."""
@@ -274,3 +284,43 @@ class LLMProvider:
                 provider=self.config.name,
             )
         return model
+
+
+# ── transient-error retries ──────────────────────────────────────────────────
+
+#: Statuses worth retrying: rate limited, or the provider briefly overloaded.
+RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+#: Attempts in all (1 try + 2 retries) and the longest single wait, in seconds.
+RETRY_ATTEMPTS = 3
+RETRY_MAX_WAIT_S = 8.0
+
+
+class _RetryableStatus(httpx2.HTTPStatusError):
+    """A response with a retryable status (an HTTPStatusError so Retry-After headers are honoured)."""
+
+
+def _raise_if_retryable(response: httpx2.Response) -> None:
+    if response.status_code in RETRYABLE_STATUSES:
+        raise _RetryableStatus(f"HTTP {response.status_code}", request=response.request, response=response)
+
+
+def _last_response(state: Any) -> httpx2.Response:
+    """Out of retries: hand the last error response back, so the SDK reports it as usual."""
+    exc = state.outcome.exception()
+    if isinstance(exc, _RetryableStatus):
+        return exc.response
+    raise exc
+
+
+def retry_config(*, sleep: Any = None) -> RetryConfig:
+    config: RetryConfig = {
+        "retry": retry_if_exception_type(_RetryableStatus),
+        "wait": wait_retry_after(
+            fallback_strategy=wait_exponential(multiplier=1, max=RETRY_MAX_WAIT_S), max_wait=RETRY_MAX_WAIT_S
+        ),
+        "stop": stop_after_attempt(RETRY_ATTEMPTS),
+        "retry_error_callback": _last_response,
+    }
+    if sleep is not None:
+        config["sleep"] = sleep
+    return config
