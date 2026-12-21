@@ -108,7 +108,7 @@ These are the six gestures from the brief, plus pointing for focus (the brief's 
   - `tests/desktop/gesture/test_fixtures.py`: replays every recorded fixture against an expectations table; skipped until fixtures exist.
   - `--gesture-bench SECONDS [--idle]`: p50/p95/p99 for frame → landmarks, landmarks → event, frame → event and frame → HUD (the HUD bridge has applied the event), plus the camera's resolution and fps (requested, reported and achieved). Reports go to `JARVIS_HOME/logs/gesture-bench-*.json` with a PASS or FAIL verdict.
   - Recording and benchmark runs use the offline HUD and never save settings.
-- **Steps 3 and 4 (owner sessions):** waiting for the owner at the webcam.
+- **Steps 3 and 4 (owner sessions): deferred (2026-12-21).** The owner's webcam isn't working yet. All the code and tooling are in place and tested without a camera; when the webcam is fixed, run the owner session checklist below, then tune `gestures.toml` and record the exit numbers. Phase 2 stays open until then; Phase 3 starts meanwhile.
 
 ### Owner session checklist
 

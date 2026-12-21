@@ -112,7 +112,7 @@ Commands:
 
 ## 6. Where things stand and what's next
 
-**Now:** Phase 2 (gestures) is waiting for the owner's webcam session. The checklist is in `docs/holodesk/PHASE2.md` → "Owner session checklist":
+**Now:** Phase 2's webcam steps are **deferred (2026-12-21): the owner's webcam isn't working.** Come back to them once it's fixed. Phase 3 is being planned meanwhile. The webcam checklist, for when it works, The checklist is in `docs/holodesk/PHASE2.md` → "Owner session checklist":
 1. `uv run jarvis desktop --get-gesture-model`
 2. `uv run jarvis desktop --gestures --gesture-debug` (try it)
 3. `uv run jarvis desktop --gesture-record NAME` for 13 fixtures (`--gesture-record-list` shows them)

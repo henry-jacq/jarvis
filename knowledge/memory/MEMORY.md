@@ -1,6 +1,6 @@
 - [No commit attribution](no-commit-attribution.md) — never add Co-Authored-By Claude / Claude Code lines to commits or PRs
 - [Commit message style](commit-message-style.md) — conventional commits with scope, bullet body, test-status line
 - [Change summary docs](change-summary-docs.md) — write final summary of significant changes to docs/changes/YYYY-MM-DD-<slug>.md
-- [Holodesk project](holodesk-project.md) — Jarvis HUD + engine; architecture plan approved, architecture done; Phase 2 gestures approved and in progress
+- [Holodesk project](holodesk-project.md) — Jarvis HUD + engine; architecture plan approved, architecture done; Phase 2 code done, webcam steps deferred until webcam fixed; Phase 3 next
 - [Single codebase](single-codebase.md) — no nested sub-projects: one pyproject/uv.lock/.venv/tests for the whole repo
 - [User profile](user-profile.md) — India-based (IST), Windows 11 dev box, wants Tamil voice later
