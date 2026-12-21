@@ -1,6 +1,6 @@
 # Phase 3 plan: voice and the LLM core
 
-Status: **approved by the owner on 2026-12-21.** Owner answers: Jarvis says **"sir"**; replies are **shown and spoken** by default (spoken only while voice is on). Still open: the monthly Gemini cap (built as a setting, off until set) and whether the mic works (voice steps wait for it). It refines Phase 3 of `PLAN.md` for the unified architecture in `docs/ARCHITECTURE.md`. Phase 2's webcam steps are deferred until the webcam works; they don't block this phase.
+Status: **approved by the owner on 2026-12-21.** Owner answers: Jarvis says **"sir"**; replies are **shown and spoken** by default (spoken only while voice is on). Monthly Gemini cap: **Rs 1,000** (default, adjustable). Still open: whether the mic works (voice steps wait for it). It refines Phase 3 of `PLAN.md` for the unified architecture in `docs/ARCHITECTURE.md`. Phase 2's webcam steps are deferred until the webcam works; they don't block this phase.
 
 ## Goal and exit criteria (from PLAN.md)
 
