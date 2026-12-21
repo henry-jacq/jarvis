@@ -1,0 +1,136 @@
+# Phase 3 plan: voice and the LLM core
+
+Status: **approved by the owner on 2026-12-21.** Owner answers: Jarvis says **"sir"**; replies are **shown and spoken** by default (spoken only while voice is on). Still open: the monthly Gemini cap (built as a setting, off until set) and whether the mic works (voice steps wait for it). It refines Phase 3 of `PLAN.md` for the unified architecture in `docs/ARCHITECTURE.md`. Phase 2's webcam steps are deferred until the webcam works; they don't block this phase.
+
+## Goal and exit criteria (from PLAN.md)
+
+You can talk to Jarvis, or type to it. It understands what you want, answers in its own voice and persona, and acts through the engine with the same confirmation rules as everything else. Exit criteria:
+- **Intents:** 20 scripted utterances produce the right intent.
+- **Fallback:** killing the primary provider (Gemini) switches to the fallback (Ollama) with no visible error.
+
+Added for this phase:
+- **Typed input:** everything works from typed text, so the mic is never required; this matters while the hardware isn't ready.
+- **Local voice:** with voice on, audio never leaves the laptop.
+
+## How it fits the architecture
+
+```text
+desktop (jarvis/desktop/voice/)                engine (jarvis/engine/assistant/)
+ mic -> wake word -> VAD -> speech-to-text --+
+ typed command box (Ctrl+Space) -------------+--> POST /api/v1/assistant/utterances
+                                                   -> intent agent (Pydantic AI, Gemini -> Ollama)
+                                                   -> router: answer, or act through the facade
+ HUD reply line, waveform, TTS  <------------------ AssistantReply events on /api/v1/events
+```
+
+- **Voice is a desktop input, like gestures.** It produces text and plays speech. It runs only when turned on, and never touches the LLM.
+- **Understanding and acting live in the engine** (`jarvis/engine/assistant/`), so MCP, the CLI (`jarvis ask "..."`) and the HUD share the same assistant.
+
+## The LLM core (engine)
+
+**Intent schema.** A Pydantic `Intent` with `intent`, `entities`, `confidence` and `reply`. The `intent` field is one of:
+
+| Intent | What it does |
+|---|---|
+| `chat` | Answer a question |
+| `hud.show_panel` | Open a HUD panel |
+| `job.list`, `job.status`, `job.cancel` | Report on or cancel jobs |
+| `task.run` | Run an agent on a task, immediately or as a background job |
+| `routine.create` | Create a schedule, for example "every weekday at 9" |
+| `memory.remember`, `memory.forget` | Save or remove a memory |
+| `approval.list` | List pending approvals |
+| `system.status` | Report system status |
+| `connector.*` | Phase 4 territory: Jarvis replies that the connector isn't set up yet |
+| `unknown` | Not understood |
+
+**Agent.** A Pydantic AI agent returns validated `Intent` structured output.
+- The model comes through the existing provider registry: **Gemini primary, Ollama fallback** via `FallbackModel`, and the mock provider for tests.
+- The prompt is built from the persona file plus relevant memory.
+- On a validation failure it retries once, then falls back to `unknown`.
+
+**Router.** It maps each intent to facade calls only.
+- Anything with an effect other than `none` goes through the existing approval and ConfirmToken flow, so the confirmation sheet appears. The router never acts on model confidence alone.
+- `cancel` and `forget` count as undoable here, but still confirm in one line.
+
+**Persona.** `jarvis/config/persona/jarvis.toml` holds:
+- the form of address;
+- the style rules: crisp, dry, concise, confirms before acting, reports outcomes in one line;
+- one-line templates for confirmations and failures;
+- the speaking defaults.
+
+Nothing is hard-coded, and the file is hot-reloaded.
+
+**Streaming.**
+- The reply streams as `AssistantReply` delta events on the bus and `/api/v1/events`, so the HUD shows text as it arrives.
+- Text-to-speech starts at the first sentence boundary.
+
+**Conversation.** Each HUD session is a `Conversation` row with messages, already in the engine. Short-term context is the last few turns.
+
+**Usage and cost.**
+- Every assistant and agent call records the provider, model, input and output tokens, latency and any fallback.
+- A price table (`jarvis.toml`, editable, in rupees per million tokens) turns tokens into cost.
+- A HUD **Usage panel** shows today, this month and per provider.
+- **Optional monthly cap:** above it, Gemini calls fall back to Ollama, and Jarvis says so in one line.
+
+**Fallback.**
+- Gemini errors, timeouts and the spend cap all switch to Ollama inside the same reply. The HUD shows a small "fallback" tag, not an error.
+- With neither provider available, Jarvis answers in one line that it's offline.
+
+## Voice (desktop, fully offline, English)
+
+| Part | Choice | Notes |
+|---|---|---|
+| Mic capture | `sounddevice` (already installed with mediapipe) | 16 kHz mono; reuses the existing MIC LIVE indicator and the `M` kill switch |
+| Wake word | openWakeWord 0.6 with its pre-trained **"hey jarvis"** model | ONNX on CPU, low power; it emits the same `WAKE` InputEvent as the palm and the keyboard |
+| End of speech | Silero VAD as an **ONNX model through onnxruntime** | The `silero-vad` package would pull in PyTorch, so it isn't used |
+| Speech-to-text | faster-whisper 1.2, `small.en` int8 on CPU (about 300 to 600 ms); optional CUDA on the RTX 3050 | Short utterances only; the transcript becomes an utterance event |
+| Text-to-speech | Piper 1.9, a British English male voice (e.g. `en_GB-alan-medium`) | Fast on CPU and small (about 60 MB); Kokoro is an optional higher-quality voice later |
+
+- **Models:** all are fetched only by an explicit `jarvis desktop --get-voice-models`, from pinned URLs with SHA-256 checks, into `JARVIS_HOME/models/`. This is the gesture-model pattern again: no silent downloads.
+- **Off by default:** `--voice` or `V` turns voice on, and the choice persists. Wake-word listening shows a subtle indicator; active recording shows MIC LIVE.
+- **Barge-in:** speaking or pressing Esc stops text-to-speech.
+- **Runs in a separate process,** like gesture capture, so audio processing never blocks the GUI thread.
+
+## The HUD
+
+- **Command box:** `Ctrl+Space`, or the wake word followed by speech, opens it. You type, Jarvis answers.
+- **Reply line:** shows streamed text; the waveform follows Jarvis's speech.
+- **Usage panel:** a new panel, styled with theme tokens only.
+- **Notices:** the persona speaks outcomes in one line; Notices are already in place.
+
+## Tests (no mic, no network, no real keyring)
+
+- **Intent suite:** 20 scripted utterances, the exit criterion. They run in two modes:
+  - against the mock model, which proves the plumbing;
+  - optionally against the real configured model (`pytest -m live_llm`, skipped by default), which proves the understanding. The owner runs it once with Gemini to sign the exit off.
+- **Fallback:** a FunctionModel that fails gets replaced by the fallback with no error shown, the cap fallback is checked, and offline gives a one-line reply.
+- **Router:** every intent maps to the right facade call, effects go through approvals, and `connector.*` gives the "not set up" reply.
+- **Persona:** the file loads and validates, hot reload works, and no persona text appears in code (a test greps for it).
+- **Voice pipeline,** with recorded or generated audio:
+  - a text-to-speech then speech-to-text round trip;
+  - the wake word fed from a WAV file;
+  - VAD endpointing on synthetic silence and speech.
+
+  These run only when the models are present and are skipped otherwise. A fake audio process covers the rest.
+- **HUD:** the command box, streaming into the reply line and the Usage panel, driven offscreen.
+
+## Steps (one commit each, tests green)
+
+1. Assistant core in the engine: the Intent schema, persona file, agent, router, conversation, usage recording, the REST route and `jarvis ask`. Text only.
+2. Streaming replies over events; HUD command box, reply line, Usage panel, spend cap.
+3. Voice: the audio process, wake word, VAD, speech-to-text, the model setup command, `--voice`/`V`.
+4. Text-to-speech with Piper, barge-in, waveform from speech.
+5. Exit run: the 20-utterance suite live on Gemini, and the fallback test with Gemini made unreachable. Results go into this file.
+
+Steps 1 and 2 need nothing from you; step 3 onwards needs a working mic, and step 5 needs your Gemini key in the keyring (`jarvis secrets set GEMINI_API_KEY`).
+
+## Needs from the owner
+
+- **Approval** of this plan and its dependencies:
+  - `openwakeword`, `faster-whisper`, `piper-tts` and `onnxruntime`, about 200 MB before models;
+  - models of about 600 MB, fetched by an explicit command.
+- **Answers:**
+  - how Jarvis addresses you;
+  - whether replies are spoken, shown or both by default;
+  - a monthly Gemini spend cap;
+  - whether the mic works.

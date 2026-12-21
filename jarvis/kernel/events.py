@@ -270,6 +270,44 @@ class ConfirmationShown(Event):
     approval_id: str
 
 
+# --- Assistant (Phase 3) -----------------------------------------------------
+# The engine's assistant streams each reply as a series of AssistantReply events
+# sharing one reply_id: text deltas while it is generated, then one event with
+# done=True carrying the final intent. Clients join deltas in order of `seq`.
+
+
+class AssistantReply(Event):
+    conversation_id: str
+    reply_id: str
+    #: 0, 1, 2, ... within one reply.
+    seq: int = 0
+    #: New text since the previous event (may be empty on the final event).
+    delta: str = ""
+    done: bool = False
+    #: Final event only: the recognised intent (e.g. "chat", "job.list") and its outcome.
+    intent: str | None = None
+    #: Final event only: one-line outcome of any action taken ("" when it only answered).
+    outcome: str = ""
+    #: True when the reply came from the fallback provider (the HUD shows a small tag, not an error).
+    fallback: bool = False
+    #: Final event only: set when the reply failed outright (the text then says so in one line).
+    error: str | None = None
+
+
+class UsageRecorded(Event):
+    """One LLM call's usage, for the HUD's Usage panel."""
+
+    provider: str
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    #: Estimated cost in rupees from the price table (0 for local models).
+    cost_inr: float = 0.0
+    fallback: bool = False
+    #: True when the monthly spend cap is reached (later calls use the fallback).
+    cap_reached: bool = False
+
+
 # --- Wire format ---------------------------------------------------------------
 # The service streams events as {"type": <class name>, "data": <fields>} and clients
 # rebuild the same typed events. Only event types defined in this module decode.

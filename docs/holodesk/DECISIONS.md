@@ -9,6 +9,7 @@ Last updated 2026-12-19. These override the original BRIEF.md where they differ.
 - 2026-12-19: the owner asked to unify Holodesk and the agent runtime. The target architecture is in `docs/ARCHITECTURE.md`, **approved by the owner on 2026-12-19**; all six migration steps were completed on 2026-12-19 (one engine service; the HUD, MCP, REST and CLI are clients; on-screen ConfirmToken approvals; Pydantic AI providers; SQLite by default). Phase 2 (gestures) builds on it.
 - 2026-12-19: the owner approved the Phase 2 (gestures) plan in `docs/holodesk/PHASE2.md`: separate capture process, gestures off by default (`--gestures`, `G`, CAM LIVE indicator), an armed state after wake, the hand model fetched only by an explicit command with a pinned SHA-256, and `mediapipe` plus OpenCV as dependencies.
 - 2026-12-21: the owner's webcam isn't working, so Phase 2 steps 3 and 4 (recording fixtures, calibration, latency and idle tests) are **deferred until the webcam is fixed**; come back to them then. Phase 2's code and tooling are complete. The owner asked to move on to Phase 3 meanwhile.
+- 2026-12-21: the owner approved the Phase 3 plan (`docs/holodesk/PHASE3.md`, voice and the LLM core). Persona: Jarvis addresses the owner as **"sir"**; replies are **shown and spoken** by default. The Gemini spend cap and mic status are still to be answered: the cap ships as an off-by-default setting.
 
 ## Owner decisions (2026-12-17)
 - Primary OS: **Windows 11**. macOS second, Linux best effort.
