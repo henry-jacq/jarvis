@@ -10,11 +10,14 @@ import pytest
 from PySide6.QtCore import Qt
 
 from jarvis.client import ServiceUnavailable
+from jarvis.desktop.assistant import AskFailed, AskRequested
 from jarvis.desktop.service_bridge import ServiceBridge
+from jarvis.engine.schemas.assistant import UsageSummary, UtteranceAccepted
 from jarvis.kernel.events import (
     ApprovalDecision,
     ApprovalRequested,
     ApprovalResolved,
+    AssistantReply,
     ConfirmationShown,
     InputEvent,
     InputKind,
@@ -24,6 +27,7 @@ from jarvis.kernel.events import (
     Notice,
     ServiceState,
     ServiceStatus,
+    UsageRecorded,
 )
 
 S = InputSource.MOCK
@@ -39,6 +43,9 @@ class FakeClient:
         self.minted: list[str] = []
         self.decided: list[tuple[str, str, str | None]] = []
         self.fail_decide: Exception | None = None
+        self.asked: list[tuple[str, str | None, str]] = []
+        self.fail_ask: Exception | None = None
+        self.usage_calls = 0
         self.closed = False
 
     def pending_approvals(self) -> list[Any]:
@@ -67,6 +74,17 @@ class FakeClient:
     def close(self) -> None:
         self.closed = True
 
+    def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> Any:
+        self.asked.append((text, conversation_id, source))
+        if self.fail_ask:
+            raise self.fail_ask
+        return UtteranceAccepted(conversation_id=conversation_id or f"conv{len(self.asked)}",
+                                 reply_id=f"reply{len(self.asked)}")
+
+    def usage_summary(self) -> Any:
+        self.usage_calls += 1
+        return UsageSummary(month_calls=self.usage_calls, cap_inr=None)
+
 
 def approval(approval_id: str = "ap1", on_screen: bool = False, tool: str = "send_note") -> SimpleNamespace:
     return SimpleNamespace(id=approval_id, execution_id="ex1", request_type="TOOL_EXECUTION", tool_name=tool,
@@ -84,12 +102,14 @@ async def settle(pump, check, seconds: float = 2.0) -> None:  # noqa: ANN001
 @pytest.fixture
 def live(make_stack):  # noqa: ANN001, ANN201
     stack = make_stack(live=True)
+    stack.mock.detach()  # live mode has no demo source
     client = FakeClient()
     statuses: list[ServiceState] = []
     stack.bus.subscribe(ServiceStatus, lambda e: statuses.append(e.state))
 
-    def start(ensure=lambda: "http://service", client_obj=client) -> ServiceBridge:  # noqa: ANN001
-        bridge = ServiceBridge(stack.bus, client_factory=lambda: client_obj, ensure=ensure, retry=(0.01, 0.02))
+    def start(ensure=lambda: "http://service", client_obj=client, usage_debounce=0.05) -> ServiceBridge:  # noqa: ANN001
+        bridge = ServiceBridge(stack.bus, client_factory=lambda: client_obj, ensure=ensure, retry=(0.01, 0.02),
+                               usage_debounce=usage_debounce)
         bridge.start()
         return bridge
 
@@ -200,4 +220,81 @@ async def test_an_approval_from_the_stream_opens_the_sheet(live, pump) -> None: 
                                                    node_key="review"))
     await settle(pump, lambda: live.hud.property("sheetVisible") is True)
     assert live.hud.property("approval")["label"] == "step review"
+    await bridge.stop()
+
+
+# --- the command box and the Usage panel -------------------------------------------------------
+
+
+async def test_asks_keep_the_conversation_and_replies_stream_back(live, pump) -> None:  # noqa: ANN001
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("serviceState") == "connected")
+    assert live.hud.submit("what's running")
+    await settle(pump, lambda: len(live.client.asked) == 1)
+    assert live.client.asked[0] == ("what's running", None, "typed")
+    assert bridge.conversation_id == "conv1"
+
+    # The reply arrives over the event stream (AssistantReply is on the allowlist).
+    await live.client.stream.put(AssistantReply(conversation_id="conv1", reply_id="reply1", seq=0, delta="Nothing,"))
+    await live.client.stream.put(AssistantReply(conversation_id="conv1", reply_id="reply1", seq=1, delta=" sir.",
+                                                done=True, intent="job.list"))
+    await settle(pump, lambda: live.hud.property("lastReply") == "Nothing, sir.")
+
+    assert live.hud.submit("and yesterday?")
+    await settle(pump, lambda: len(live.client.asked) == 2)
+    assert live.client.asked[1][1] == "conv1"  # same conversation for the session
+
+    live.hud.newConversation()
+    assert live.hud.submit("hello")
+    await settle(pump, lambda: len(live.client.asked) == 3)
+    assert live.client.asked[2][1] is None  # a new conversation
+    assert bridge.conversation_id == "conv3"
+    await bridge.stop()
+
+
+async def test_a_failed_ask_comes_back_to_the_box(live, pump) -> None:  # noqa: ANN001
+    live.client.fail_ask = RuntimeError("503: assistant unavailable")
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("serviceState") == "connected")
+    live.hud.submit("hello")
+    await settle(pump, lambda: live.hud.property("commandError") != "")
+    assert live.hud.property("commandError") == "Not sent: 503: assistant unavailable"
+    assert live.hud.property("commandBoxOpen") is True
+    assert bridge.conversation_id is None
+    await bridge.stop()
+
+
+async def test_asking_while_offline_fails_at_once(live, pump) -> None:  # noqa: ANN001
+    failed: list[AskFailed] = []
+    live.bus.subscribe(AskFailed, failed.append)
+
+    def down() -> str:
+        raise ServiceUnavailable("not running")
+
+    bridge = live.start(ensure=down)
+    await settle(pump, lambda: live.hud.property("serviceState") == "offline")
+    live.bus.emit(AskRequested(text="hello"))  # e.g. voice, which doesn't check the chip
+    await settle(pump, lambda: bool(failed))
+    assert failed[0].detail == "Service offline" and live.client.asked == []
+    await bridge.stop()
+
+
+async def test_usage_loads_on_open_and_refreshes_debounced(live, pump) -> None:  # noqa: ANN001
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("serviceState") == "connected")
+    for _ in range(3):  # panel closed: recorded usage doesn't fetch
+        await live.client.stream.put(UsageRecorded(provider="gemini", model="flash"))
+    await pump(0.15)
+    assert live.client.usage_calls == 0
+
+    live.hud.showPanel("usage")
+    await settle(pump, lambda: live.hud.property("usage")["loaded"] is True)
+    assert live.client.usage_calls == 1
+
+    for _ in range(5):  # a burst folds into one fetch
+        await live.client.stream.put(UsageRecorded(provider="gemini", model="flash", cost_inr=0.5))
+    await settle(pump, lambda: live.client.usage_calls == 2)
+    await pump(0.2)
+    assert live.client.usage_calls == 2
+    assert live.hud.property("usage")["monthCalls"] == 2
     await bridge.stop()

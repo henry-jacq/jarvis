@@ -14,7 +14,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 #: HUD panels, in display order. SHOW_PANEL targets one of these ids.
-PANELS: tuple[str, ...] = ("home", "jobs", "connectors", "settings")
+PANELS: tuple[str, ...] = ("home", "jobs", "connectors", "settings", "usage")
 
 
 class Event(BaseModel):
@@ -91,6 +91,8 @@ class Command(StrEnum):
     MOCK_JOB = "mock_job"
     MOCK_NOTICE = "mock_notice"
     MOCK_CONNECTOR = "mock_connector"
+    #: Open the HUD's command box (Ctrl+Space; later the wake word).
+    OPEN_COMMAND_BOX = "open_command_box"
 
 
 class CommandEvent(Event):

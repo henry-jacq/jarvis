@@ -30,6 +30,8 @@ class UiSettings(BaseModel):
     gestures_enabled: bool = False
     #: Opaque panel instead of a translucent window, for systems without compositing.
     opaque: bool = False
+    #: Show the assistant's replies in the HUD (they are also spoken once voice arrives).
+    show_replies: bool = True
     #: Last screen position of the collapsed orb (top-left, logical pixels).
     orb_x: int | None = None
     orb_y: int | None = None

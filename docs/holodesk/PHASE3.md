@@ -134,3 +134,17 @@ Steps 1 and 2 need nothing from you; step 3 onwards needs a working mic, and ste
   - whether replies are spoken, shown or both by default;
   - a monthly Gemini spend cap;
   - whether the mic works.
+
+## Progress
+
+- **Step 2 (done 2026-12-21):**
+  - **Command box:** Ctrl+Space opens it, or typing any letter without a shortcut while the panel is open. Enter sends, Esc closes, and NEW starts a new conversation.
+  - **Sending:** questions go to `client.ask(text, conversation_id, "typed")`, one conversation per session. A failed send, or an offline service, gives the question back with the reason.
+  - **Replies:** they stream in from `AssistantReply` events, joined by `reply_id` in `seq` order, with a typing cursor; out-of-order and duplicate events are tolerated. After the text come the outcome line, a muted FALLBACK tag and any error. The last 8 exchanges scroll.
+  - **`hud.show_panel`:** these replies switch panels, with the panel id in `outcome`.
+  - **Usage panel:** a fifth panel (key 5) shows spend in rupees today and this month, call counts, and per provider and model the calls, tokens, cost and fallbacks. It also has a cap bar and a cap-reached warning. It loads on open and refreshes on `UsageRecorded`, at most once a second.
+  - **Home:** shows the last reply and an Ask button.
+  - **Ready for step 4:** a `show_replies` setting and a no-op `speak()` hook.
+  - **Demo:** `--demo` streams a scripted reply labelled as demo text.
+  - **Safety:** an approval arriving while the box is open closes it, so Enter can't approve by accident.
+  - 420 tests pass; the HUD runs at about 127 fps.
