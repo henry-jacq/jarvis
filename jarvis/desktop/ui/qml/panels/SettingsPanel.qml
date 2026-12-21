@@ -15,7 +15,9 @@ PanelPage {
         { label: qsTr("Gesture camera"), value: Hud.camLive ? qsTr("Live") : (Hud.gesturesEnabled ? qsTr("Starting") : qsTr("Off")), key: "G", command: "toggle_camera" },
         { label: qsTr("Panel"), value: Hud.opaque ? qsTr("Opaque") : qsTr("Glass"), key: "O", command: "toggle_opaque" },
         { label: qsTr("Theme"), value: Theme.name, key: "T", command: "cycle_theme" },
-        { label: qsTr("Show replies"), value: Hud.showReplies ? qsTr("On") : qsTr("Off"), key: "", command: "" }
+        { label: qsTr("Voice"), value: Hud.voiceLabel, key: "V", command: "toggle_voice" },
+        { label: qsTr("Show replies"), value: Hud.showReplies ? qsTr("On") : qsTr("Off"), key: "", command: "", action: "replies" },
+        { label: qsTr("Speak replies"), value: Hud.speakReplies ? qsTr("On, while voice is on") : qsTr("Off"), key: "", command: "", action: "speech" }
     ]
 
     count: rows.length
@@ -24,6 +26,8 @@ PanelPage {
             return
         if (rows[i].command)
             Hud.command(rows[i].command)
+        else if (rows[i].action === "speech")
+            Hud.toggleSpeech()
         else
             Hud.toggleReplies()
     }
