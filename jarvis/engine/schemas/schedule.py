@@ -1,6 +1,8 @@
 from typing import Optional, Dict, Any
-from datetime import datetime
-from pydantic import BaseModel, ConfigDict
+from datetime import datetime, timezone
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from jarvis.engine.jobs.cron import next_run
 
 class ScheduleCreate(BaseModel):
     name: str
@@ -10,6 +12,12 @@ class ScheduleCreate(BaseModel):
     timezone: str = "UTC"
     enabled: bool = True
     task_input: Dict[str, Any]
+
+    @model_validator(mode="after")
+    def _check_expression(self) -> "ScheduleCreate":
+        """Reject expressions the scheduler can't run (a 422 at the API, not a 500 later)."""
+        next_run(self.schedule_expression, datetime.now(timezone.utc), self.timezone)
+        return self
 
 class ScheduleResponse(BaseModel):
     id: str

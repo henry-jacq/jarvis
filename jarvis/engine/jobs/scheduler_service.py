@@ -1,10 +1,16 @@
+import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from sqlalchemy.orm import Session
 from jarvis.engine.models.jobs import Schedule
 from jarvis.engine.schemas.schedule import ScheduleCreate
 from jarvis.engine.schemas.job import JobCreate
+from jarvis.engine.jobs import cron
+from jarvis.engine.jobs.cron import CronError
 from jarvis.engine.jobs.job_manager import JobManager
+
+logger = logging.getLogger(__name__)
+
 
 class SchedulerService:
     """
@@ -19,7 +25,7 @@ class SchedulerService:
 
     def create_schedule(self, payload: ScheduleCreate) -> Schedule:
         now = datetime.now(timezone.utc)
-        next_run = self.calculate_next_run(payload.schedule_expression, now)
+        next_run = self.calculate_next_run(payload.schedule_expression, now, payload.timezone)
 
         sched = Schedule(
             name=payload.name,
@@ -36,17 +42,8 @@ class SchedulerService:
         self.db.refresh(sched)
         return sched
 
-    def calculate_next_run(self, expression: str, base_time: datetime) -> datetime:
-        if base_time.tzinfo is None:
-            base_time = base_time.replace(tzinfo=timezone.utc)
-            
-        expr = expression.strip().lower()
-        if expr.startswith("interval:"):
-            seconds = int(expr.split(":")[1])
-            return base_time + timedelta(seconds=seconds)
-        elif expr.startswith("cron:"):
-            return base_time + timedelta(hours=24)
-        return base_time + timedelta(hours=1)
+    def calculate_next_run(self, expression: str, base_time: datetime, tz: Optional[str] = "UTC") -> datetime:
+        return cron.next_run(expression, base_time, tz)
 
     def evaluate_schedules(self) -> List[Dict[str, Any]]:
         """
@@ -60,6 +57,15 @@ class SchedulerService:
 
         triggered = []
         for sched in schedules_due:
+            try:
+                next_run = self.calculate_next_run(sched.schedule_expression, now, sched.timezone)
+            except CronError:
+                # A row saved before expressions were validated: stop it rather than crash the loop.
+                logger.warning("Disabling schedule %s: bad expression %r", sched.id, sched.schedule_expression)
+                sched.enabled = False
+                sched.next_run_at = None
+                self.db.commit()
+                continue
             task_text = sched.task_input.get("task", f"Scheduled execution for {sched.name}")
             
             job = self.job_manager.submit_job(
@@ -73,7 +79,7 @@ class SchedulerService:
             )
 
             sched.last_run_at = now
-            sched.next_run_at = self.calculate_next_run(sched.schedule_expression, now)
+            sched.next_run_at = next_run
             self.db.commit()
 
             triggered.append({"schedule_id": sched.id, "job_id": job.id, "name": sched.name})

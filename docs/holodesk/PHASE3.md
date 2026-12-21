@@ -184,7 +184,7 @@ Tests: 71 new (65 in `tests/engine/assistant/`, 6 in `tests/service/test_assista
 - **Next:**
   - **Steps 3 and 4 (voice):** wait for the owner to confirm the microphone works.
   - **Step 5 (exit run):** needs `jarvis secrets set GEMINI_API_KEY`, then `uv run pytest -m live_llm` and the fallback test.
-- **Known issue found in step 1:** the scheduler's `calculate_next_run` ignores cron fields and the timezone. A routine like "every weekday at 9" is stored correctly (`cron:0 9 * * 1-5`, Asia/Kolkata) but fires every 24 hours from creation. This bug predates Phase 3; fix it before relying on routines (Phase 5 owns the job engine).
+- **Known issue found in step 1 (fixed 2026-12-21, see below):** the scheduler's `calculate_next_run` ignored cron fields and the timezone. A routine like "every weekday at 9" is stored correctly (`cron:0 9 * * 1-5`, Asia/Kolkata) but fires every 24 hours from creation. This bug predates Phase 3; fix it before relying on routines (Phase 5 owns the job engine).
 - **Step 5, intent exit criterion: met (2026-12-21).**
   - **Result:** all 20 scripted utterances give the right intent and entities on real Gemini (`gemini-2.5-flash`, the owner's key from the keyring). Command: `uv run pytest -m live_llm`.
   - **The key is on Gemini's free tier.** It allows 15 requests a minute, so the live suite waits 4.5 s between tests (`JARVIS_LIVE_LLM_PACE_S`). On the free tier the spend is Rs 0; the Rs 1,000 cap matters only if billing is turned on.
@@ -193,3 +193,8 @@ Tests: 71 new (65 in `tests/engine/assistant/`, 6 in `tests/service/test_assista
     - the intent guide now sends work on files and documents to `task.run`, sets the job `status` when the user names one, and always gives a `key` to forget;
     - a panel request that names no panel is filled in from the user's words.
   - **Fallback exit criterion: PENDING (owner's call, 2026-12-21).** It needs Ollama, which isn't installed. Until it's tested, Gemini errors that outlast the retries produce the one-line offline reply. To finish it: install Ollama, run `ollama pull llama3.2`, then make Gemini unreachable and check that the reply comes from Ollama with the fallback tag.
+- **Scheduler cron fix (2026-12-21).**
+  - **The fix:** `jarvis/engine/jobs/cron.py` evaluates standard five-field cron in each schedule's own timezone, with no new dependency. It handles ranges, steps, lists, month and day names, Sunday as 0 or 7, Vixie cron's day-of-month-or-day-of-week rule, and DST gaps. "Every weekday at 9" now fires at 09:00 IST.
+  - **Validation:** `ScheduleCreate` checks the expression, so a bad one is a 422 at the API.
+  - **Old rows:** a stored schedule with an expression the scheduler can't run is disabled with a warning instead of crashing the loop. Unknown expressions used to run hourly.
+  - **Dependency:** `tzdata` is now declared, since `zoneinfo` needs it on Windows.
