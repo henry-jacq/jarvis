@@ -20,8 +20,10 @@ from jarvis.engine.models.workflows import (
 )
 from jarvis.engine.models.security import PermissionPolicy, AuditEvent
 from jarvis.engine.models.worker import WorkerProcess
+from jarvis.engine.models.usage import LlmUsage
 
 __all__ = [
+    "LlmUsage",
     "Base",
     "AppSetting",
     "Conversation",

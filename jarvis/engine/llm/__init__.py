@@ -8,11 +8,19 @@ Add a new protocol by subclassing LLMProvider (implement build_model() to return
 Pydantic AI model) and decorating it with @register_provider_type("name"); add a new endpoint for an existing protocol
 via llm_providers.json (see llm_providers.example.json).
 """
+import os
 from typing import Any, Dict, Optional
+
+# No silent network calls: Pydantic AI's Agent otherwise prints a banner and checks PyPI for
+# updates once a day. Set before pydantic_ai is first imported, and only if the user hasn't.
+os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
 from jarvis.engine.llm.base import LLMProvider, LLMProviderError, LLMRequest, LLMResponse, ProviderConfig
 from jarvis.engine.llm.registry import (
     ChatResult,
+    UsageReport,
+    add_usage_listener,
     api_key_names,
     chat,
     generate,
@@ -23,6 +31,7 @@ from jarvis.engine.llm.registry import (
     register_provider,
     register_provider_type,
     reload_providers,
+    remove_usage_listener,
 )
 
 
@@ -56,5 +65,5 @@ __all__ = [
     "LLMProvider", "LLMProviderError", "LLMRequest", "LLMResponse", "ProviderConfig",
     "UnifiedLLMProvider", "ChatResult", "api_key_names", "chat", "generate", "get_provider", "get_provider_configs",
     "list_provider_types", "list_providers", "register_provider", "register_provider_type",
-    "reload_providers",
+    "reload_providers", "UsageReport", "add_usage_listener", "remove_usage_listener",
 ]

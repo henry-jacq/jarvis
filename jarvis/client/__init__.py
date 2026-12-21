@@ -30,6 +30,7 @@ import httpx
 from pydantic import BaseModel, TypeAdapter
 
 from jarvis.engine.schemas.agent import AgentCreate, AgentResponse, AgentVersionCreate, AgentVersionResponse
+from jarvis.engine.schemas.assistant import UsageSummary, UtteranceAccepted, UtteranceRequest
 from jarvis.engine.schemas.conversation import ConversationCreate, ConversationResponse, MessageResponse
 from jarvis.engine.schemas.execution import ApprovalRequestResponse, ExecutionEventResponse, ExecutionResponse
 from jarvis.engine.schemas.job import JobAttemptResponse, JobCreate, JobResponse
@@ -352,6 +353,18 @@ class JarvisClient:
             tool_name=tool_name,
             limit=limit,
         )
+
+    # ── assistant ───────────────────────────────────────────────────────────
+
+    def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> UtteranceAccepted:
+        """Give the assistant an utterance. The reply streams as AssistantReply events with the
+        returned reply_id (see `events()`); the call itself returns at once."""
+        payload = UtteranceRequest(text=text, conversation_id=conversation_id, source=source)
+        return self._one(UtteranceAccepted, self._post("/assistant/utterances", payload))
+
+    def usage_summary(self) -> UsageSummary:
+        """LLM spend today and this month (IST), per provider, with the monthly cap."""
+        return self._one(UsageSummary, self._get("/assistant/usage"))
 
     # ── live events ─────────────────────────────────────────────────────────
 

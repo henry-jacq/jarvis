@@ -77,6 +77,13 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
         
+    # Record every engine LLM call (agents, workflows) for the Usage panel and the spend cap.
+    from jarvis.engine.assistant.usage import engine_usage_recorder
+    from jarvis.engine.llm import add_usage_listener, remove_usage_listener
+
+    usage_recorder = engine_usage_recorder(SessionLocal)
+    add_usage_listener(usage_recorder)
+
     # 3. Start embedded background worker thread
     worker_thread = threading.Thread(target=background_worker_loop, daemon=True)
     worker_thread.start()
@@ -88,6 +95,7 @@ async def lifespan(app: FastAPI):
     yield
 
     running_flag = False
+    remove_usage_listener(usage_recorder)
     domain_events.bus.detach_loop()
 
 app = FastAPI(

@@ -1,0 +1,117 @@
+# The Phase 3 intent suite: 20 utterances with the intent and entities expected.
+#
+# - Offline (default), a scripted model answers each utterance with exactly these values,
+#   which proves the plumbing: streaming, validation, routing and the facade calls.
+# - With `uv run pytest -m live_llm`, the real configured model (Gemini, then Ollama) must
+#   choose the same intent, and each entity in `check` must contain the given text
+#   (case-insensitive); `expression` must be what the routine's `when` converts to (IST).
+
+[[utterance]]
+text = "Good evening, Jarvis"
+intent = "chat"
+reply = "Good evening, sir."
+
+[[utterance]]
+text = "What's the capital of Australia?"
+intent = "chat"
+reply = "Canberra, sir."
+
+[[utterance]]
+text = "Show me the jobs panel"
+intent = "hud.show_panel"
+entities = { panel = "jobs" }
+check = { panel = "jobs" }
+
+[[utterance]]
+text = "Open settings"
+intent = "hud.show_panel"
+entities = { panel = "settings" }
+check = { panel = "settings" }
+
+[[utterance]]
+text = "How much have I spent on the models this month? Show me usage."
+intent = "hud.show_panel"
+entities = { panel = "usage" }
+check = { panel = "usage" }
+
+[[utterance]]
+text = "List my jobs"
+intent = "job.list"
+
+[[utterance]]
+text = "Which jobs have failed?"
+intent = "job.list"
+entities = { status = "failed" }
+check = { status = "fail" }
+
+[[utterance]]
+text = "How is the docs index job doing?"
+intent = "job.status"
+entities = { job = "docs" }
+check = { job = "docs" }
+
+[[utterance]]
+text = "Cancel the docs index job"
+intent = "job.cancel"
+entities = { job = "docs" }
+check = { job = "docs" }
+
+[[utterance]]
+text = "Summarise the README for me"
+intent = "task.run"
+entities = { task = "Summarise the README" }
+check = { task = "readme" }
+
+[[utterance]]
+text = "In the background, research what changed in Python 3.13"
+intent = "task.run"
+entities = { task = "Research what changed in Python 3.13", background = true }
+check = { background = "true" }
+
+[[utterance]]
+text = "Every weekday at 9, summarise my notes"
+intent = "routine.create"
+entities = { task = "Summarise my notes", when = "every weekday at 9" }
+expression = "cron:0 9 * * 1-5"
+
+[[utterance]]
+text = "Check the build status every day at 6pm"
+intent = "routine.create"
+entities = { task = "Check the build status", when = "every day at 6pm" }
+expression = "cron:0 18 * * *"
+
+[[utterance]]
+text = "Every 2 hours, tidy the downloads folder"
+intent = "routine.create"
+entities = { task = "Tidy the downloads folder", when = "every 2 hours" }
+expression = "interval:7200"
+
+[[utterance]]
+text = "Remember that my favourite editor is VS Code"
+intent = "memory.remember"
+entities = { key = "favourite_editor", content = "VS Code" }
+check = { content = "vs code" }
+
+[[utterance]]
+text = "Forget my favourite editor"
+intent = "memory.forget"
+entities = { key = "favourite_editor" }
+check = { key = "editor" }
+
+[[utterance]]
+text = "Is anything waiting for my approval?"
+intent = "approval.list"
+
+[[utterance]]
+text = "How are your systems?"
+intent = "system.status"
+
+[[utterance]]
+text = "Send an email to Priya saying I'll be late"
+intent = "connector.request"
+entities = { connector = "email", request = "Tell Priya I'll be late" }
+check = { connector = "mail" }
+
+[[utterance]]
+text = "blorp fizzle wug"
+intent = "unknown"

@@ -3,6 +3,7 @@
     jarvis serve       run the engine service (REST API, events, embedded worker and scheduler)
     jarvis status      is the service running? show its counts
     jarvis token       print the service token (for curl and other HTTP clients)
+    jarvis ask "..."   ask the assistant; prints the reply as it streams, then the outcome
     jarvis desktop     open the Jarvis desktop app (Holodesk HUD)
     jarvis mcp         run the MCP server for Claude Desktop (stdio)
     jarvis worker      run an extra background worker process
@@ -38,6 +39,10 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="show whether the engine service is running, with its counts")
     sub.add_parser("token", help="print the service token that REST and WebSocket clients present")
+    ask = sub.add_parser("ask", help="ask the assistant (starts the service if needed) and print its reply")
+    ask.add_argument("text", nargs="+", help="what to say")
+    ask.add_argument("--conversation", help="continue this conversation id")
+    ask.add_argument("--timeout", type=float, default=120.0, help="seconds to wait for the reply (default 120)")
 
     sub.add_parser("desktop", help="open the Jarvis desktop HUD (run `jarvis desktop --help` for options)")
     sub.add_parser("mcp", help="run the MCP server for Claude Desktop over stdio")
@@ -97,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
 
         print(service_token())
         return 0
+
+    if args.command == "ask":
+        return _ask(args)
 
     if args.command == "mcp":
         from jarvis.mcp.server import main as mcp_main
@@ -159,6 +167,97 @@ def _status() -> int:
     print(f"  jobs {status['total_jobs']} ({status['pending_jobs']} pending), approvals waiting {status['pending_approvals']}")
     print(f"  schedules active {status['active_schedules']}, worker processes {workers.get('active_count', 0)}")
     return 0
+
+
+def _ask(args: argparse.Namespace, client=None, events=None) -> int:
+    """Ask, then follow the event stream for this reply: text as it streams, then the outcome.
+
+    `client` and `events` (a callable giving an iterable of events) are for tests; by default
+    the service is started if needed and its /events stream is followed from its replay.
+    """
+    from jarvis.client import ApiError, JarvisClient, ServiceUnavailable, ensure_service
+
+    own = client is None
+    try:
+        if own:
+            ensure_service()
+            client = JarvisClient()
+        accepted = client.ask(" ".join(args.text), conversation_id=args.conversation, source="cli")
+        stream = events() if events is not None else _sync_events(client, args.timeout)
+        return _print_reply(stream, accepted.reply_id)
+    except (ServiceUnavailable, ApiError, TimeoutError) as exc:
+        print(f"jarvis ask: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if own and client is not None:
+            client.close()
+
+
+def _sync_events(client, timeout: float):
+    """The client's async event stream as a blocking iterator, ending after `timeout` seconds."""
+    import asyncio
+    import queue
+    import threading
+
+    items: queue.Queue = queue.Queue()
+    done = object()
+
+    def pump() -> None:
+        async def run() -> None:
+            try:
+                async for event in client.events():
+                    items.put(event)
+            except Exception as exc:  # noqa: BLE001 - surfaced to the reader
+                items.put(exc)
+            finally:
+                items.put(done)
+
+        asyncio.run(run())
+
+    threading.Thread(target=pump, daemon=True, name="jarvis-ask-events").start()
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"no reply within {timeout:g} seconds")
+        try:
+            item = items.get(timeout=remaining)
+        except queue.Empty:
+            continue
+        if item is done:
+            return
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
+def _print_reply(stream, reply_id: str) -> int:
+    from jarvis.kernel.events import AssistantReply
+
+    pending: dict[int, AssistantReply] = {}
+    expected = 0
+    for event in stream:
+        if not isinstance(event, AssistantReply) or event.reply_id != reply_id:
+            continue
+        pending[event.seq] = event
+        while expected in pending:  # print in seq order
+            part = pending.pop(expected)
+            expected += 1
+            if part.delta:
+                sys.stdout.write(part.delta)
+                sys.stdout.flush()
+            if part.done:
+                sys.stdout.write("\n")
+                if part.outcome:
+                    print(part.outcome)
+                if part.error:
+                    print(f"error: {part.error}", file=sys.stderr)
+                    return 1
+                return 0
+    print("jarvis ask: the event stream ended before the reply finished.", file=sys.stderr)
+    return 1
 
 
 def _db(args: argparse.Namespace) -> int:

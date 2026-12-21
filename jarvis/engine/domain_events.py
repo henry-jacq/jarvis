@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from jarvis.engine.models.executions import Execution, ExecutionApprovalRequest, ExecutionEvent
 from jarvis.engine.models.jobs import Job, Schedule
 from jarvis.engine.models.memory import AgentMemory, GlobalMemory, ProjectMemory
+from jarvis.engine.models.usage import LlmUsage
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.events import (
     ApprovalRequested,
@@ -33,6 +34,7 @@ from jarvis.kernel.events import (
     JobUpdate,
     MemoryChanged,
     ScheduleFired,
+    UsageRecorded,
     summarize_args,
 )
 
@@ -95,6 +97,16 @@ def _events_for(obj: object, created: bool) -> Iterable[Event]:
         yield job_update(obj)
     elif isinstance(obj, Schedule) and not created and _changed(obj, "last_run_at"):
         yield ScheduleFired(schedule_id=obj.id, name=obj.name, next_run=obj.next_run_at)
+    elif isinstance(obj, LlmUsage) and created:
+        yield UsageRecorded(
+            provider=obj.provider,
+            model=obj.model,
+            input_tokens=obj.input_tokens or 0,
+            output_tokens=obj.output_tokens or 0,
+            cost_inr=obj.cost_inr or 0.0,
+            fallback=bool(obj.fallback),
+            cap_reached=bool(obj.cap_reached),
+        )
 
 
 def _collect(session: Session, _flush_context: object) -> None:
