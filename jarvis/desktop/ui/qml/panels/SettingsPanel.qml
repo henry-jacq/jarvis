@@ -14,11 +14,19 @@ PanelPage {
         { label: qsTr("Waveform source"), value: Hud.audioSource === "mic" ? qsTr("Microphone, level only") : qsTr("Synthetic"), key: "M", command: "toggle_mic" },
         { label: qsTr("Gesture camera"), value: Hud.camLive ? qsTr("Live") : (Hud.gesturesEnabled ? qsTr("Starting") : qsTr("Off")), key: "G", command: "toggle_camera" },
         { label: qsTr("Panel"), value: Hud.opaque ? qsTr("Opaque") : qsTr("Glass"), key: "O", command: "toggle_opaque" },
-        { label: qsTr("Theme"), value: Theme.name, key: "T", command: "cycle_theme" }
+        { label: qsTr("Theme"), value: Theme.name, key: "T", command: "cycle_theme" },
+        { label: qsTr("Show replies"), value: Hud.showReplies ? qsTr("On") : qsTr("Off"), key: "", command: "" }
     ]
 
     count: rows.length
-    onActivated: (i) => { if (i >= 0) Hud.command(rows[i].command) }
+    onActivated: (i) => {
+        if (i < 0)
+            return
+        if (rows[i].command)
+            Hud.command(rows[i].command)
+        else
+            Hud.toggleReplies()
+    }
 
     Column {
         id: settingsColumn
@@ -48,6 +56,7 @@ PanelPage {
                 }
                 Chip {
                     id: keyChip
+                    visible: text !== ""
                     anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
                     text: row.modelData.key
                 }

@@ -46,6 +46,7 @@ Window {
                 collapseAnim.restart()
             }
         }
+        function onCommandBoxChanged() { if (!Hud.commandBoxOpen) keys.forceActiveFocus() }
         function onSelectRequested() { carousel.current.activate() }
         function onFocusStep(step) { carousel.current.step(step) }
     }
@@ -117,6 +118,11 @@ Window {
                 anchors { horizontalCenter: parent.horizontalCenter; bottom: footer.top; bottomMargin: 4 }
             }
 
+            CommandBox {
+                objectName: "commandBox"
+                anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: footer.top }
+            }
+
             ConfirmSheet {
                 objectName: "confirmSheet"
                 anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
@@ -174,9 +180,15 @@ Window {
     }
 
     // Keys go to Python, which maps them to the same events gestures and voice produce.
+    // A printable key no shortcut uses starts a question in the command box.
     Item {
+        id: keys
         objectName: "keys"
         focus: true
-        Keys.onPressed: (event) => { event.accepted = Hud.key(event.key, event.modifiers, event.isAutoRepeat) }
+        Keys.onPressed: (event) => {
+            event.accepted = Hud.key(event.key, event.modifiers, event.isAutoRepeat)
+                || (!event.isAutoRepeat && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0
+                    && Hud.typeAhead(event.text))
+        }
     }
 }

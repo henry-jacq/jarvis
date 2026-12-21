@@ -2,12 +2,12 @@ import QtQuick
 import Jarvis
 import "panels"
 
-// The four panels side by side; switching slides the strip.
+// The panels side by side; switching slides the strip.
 Item {
     id: root
     clip: true
 
-    readonly property var pages: [home, jobs, connectors, settings]
+    readonly property var pages: [home, jobs, connectors, settings, usage]
     readonly property var current: pages[Hud.panelIndex]
 
     // A gap between pages keeps the neighbours' edges out of the clip.
@@ -22,5 +22,6 @@ Item {
         JobsPanel { id: jobs; width: root.width; height: root.height }
         ConnectorsPanel { id: connectors; width: root.width; height: root.height }
         SettingsPanel { id: settings; width: root.width; height: root.height }
+        UsagePanel { id: usage; width: root.width; height: root.height }
     }
 }

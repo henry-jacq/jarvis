@@ -78,9 +78,10 @@ _REPEATABLE = {
 
 KEY_HELP: tuple[tuple[str, str], ...] = (
     ("Space", "Wake / listen"),
+    ("Ctrl + Space", "Ask Jarvis (or just start typing)"),
     ("Esc", "Stop listening, then collapse"),
     ("← →  Tab", "Switch panel"),
-    ("1 – 4", "Jump to panel"),
+    ("1 – 5", "Jump to panel"),
     ("↑ ↓", "Move highlight"),
     ("Enter", "Select"),
     ("Ctrl + arrows", "Move window"),
@@ -105,6 +106,8 @@ def map_key(key: int, modifiers: int, auto_repeat: bool = False) -> Event | None
     if ctrl:
         if key == _K.Key_Q.value and not auto_repeat:
             return CommandEvent(command=Command.QUIT, source=InputSource.KEYBOARD)
+        if key == _K.Key_Space.value:
+            return None if auto_repeat else CommandEvent(command=Command.OPEN_COMMAND_BOX, source=InputSource.KEYBOARD)
         if key in _ARROWS:
             dx, dy = _ARROWS[key]
             return InputEvent(kind=InputKind.MOVE, source=InputSource.KEYBOARD, dx=dx, dy=dy)

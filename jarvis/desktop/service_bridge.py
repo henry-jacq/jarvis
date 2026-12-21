@@ -8,6 +8,10 @@ It also carries the HUD's decisions back: an `ApprovalDecision` from the confirm
 sheet becomes a REST call, with a ConfirmToken for on-screen-only approvals. The token
 is minted when the sheet is shown (`ConfirmationShown`) and re-minted if it has aged.
 
+It also carries the command box: an `AskRequested` becomes `client.ask(...)` with the
+session's conversation id, and the reply streams back as `AssistantReply` events. The Usage
+panel's summary is fetched when the panel opens and again (debounced) after `UsageRecorded`.
+
 Every HTTP call runs in a worker thread (`asyncio.to_thread`), never on the GUI thread.
 Only engine-domain events are accepted from the network: input, UI and decision events
 are local, so the service can never drive the HUD or approve anything by itself.
@@ -22,12 +26,23 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from jarvis.desktop.assistant import (
+    AskAccepted,
+    AskFailed,
+    AskRequested,
+    SERVICE_OFFLINE,
+    NewConversation,
+    UsageRequested,
+    UsageSnapshot,
+    plain,
+)
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.events import (
     ApprovalDecision,
     ApprovalDecisionFailed,
     ApprovalRequested,
     ApprovalResolved,
+    AssistantReply,
     ConfirmationShown,
     ConnectorStatus,
     Event,
@@ -39,6 +54,8 @@ from jarvis.kernel.events import (
     ScheduleFired,
     ServiceState,
     ServiceStatus,
+    UiStateChanged,
+    UsageRecorded,
     summarize_args,
 )
 
@@ -54,7 +71,11 @@ ACCEPTED: tuple[type[Event], ...] = (
     ExecutionUpdated,
     MemoryChanged,
     ScheduleFired,
+    AssistantReply,
+    UsageRecorded,
 )
+#: Usage is fetched at most this often while UsageRecorded events keep coming.
+USAGE_DEBOUNCE_SECONDS = 1.0
 #: Jobs shown on connect (newest first).
 SEED_JOBS = 20
 #: A minted ConfirmToken is used only while comfortably inside its two-minute life.
@@ -73,6 +94,8 @@ class DesktopApi(Protocol):
         feedback: str | None = None,
     ) -> Any: ...
     def events(self, after: str | None = None, *, reconnect: bool = True) -> Any: ...
+    def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> Any: ...
+    def usage_summary(self) -> Any: ...
     def close(self) -> None: ...
 
 
@@ -100,6 +123,7 @@ class ServiceBridge:
         client_factory: Callable[[], DesktopApi] = _default_client,
         ensure: Callable[[], str] = _default_ensure,
         retry: tuple[float, ...] = RETRY_SECONDS,
+        usage_debounce: float = USAGE_DEBOUNCE_SECONDS,
     ) -> None:
         self._bus = bus
         self._client_factory = client_factory
@@ -112,12 +136,26 @@ class ServiceBridge:
         self._started = datetime.now(UTC)
         self._tokens: dict[str, tuple[str, float]] = {}
         self._state: ServiceState | None = None
+        #: The session's conversation: every ask continues it until "new conversation".
+        self._conversation_id: str | None = None
+        self._usage_debounce = usage_debounce
+        self._usage_task: asyncio.Task[None] | None = None
+        self._usage_open = False
         bus.subscribe(ApprovalDecision, self._on_decision)
         bus.subscribe(ConfirmationShown, self._on_confirmation_shown)
+        bus.subscribe(AskRequested, self._on_ask)
+        bus.subscribe(NewConversation, self._on_new_conversation)
+        bus.subscribe(UsageRequested, lambda _e: self._spawn(self._load_usage()))
+        bus.subscribe(UiStateChanged, self._on_ui_state)
+        bus.subscribe(UsageRecorded, self._on_usage_recorded)
 
     @property
     def state(self) -> ServiceState | None:
         return self._state
+
+    @property
+    def conversation_id(self) -> str | None:
+        return self._conversation_id
 
     # --- lifecycle --------------------------------------------------------------
 
@@ -154,6 +192,8 @@ class ServiceBridge:
                     self._client = await asyncio.to_thread(self._client_factory)
                 await self._seed()
                 self._status(ServiceState.CONNECTED)
+                if self._usage_open:
+                    self._spawn(self._load_usage())
                 attempt = 0
                 await self._follow()
                 # The stream ended without an error (the service is shutting down): reconnect.
@@ -258,6 +298,54 @@ class ServiceBridge:
                                         decision=event.decision))
         verb = "Approved" if event.decision == "APPROVED" else "Rejected"
         self._say(f"{verb}: {label}.", NoticeLevel.SUCCESS if verb == "Approved" else NoticeLevel.INFO)
+
+    # --- the command box --------------------------------------------------------------
+
+    def _on_ask(self, event: AskRequested) -> None:
+        self._spawn(self._ask(event))
+
+    async def _ask(self, event: AskRequested) -> None:
+        client = self._client
+        if client is None or self._state is not ServiceState.CONNECTED:
+            self._bus.emit(AskFailed(ask_id=event.ask_id, detail=SERVICE_OFFLINE))
+            return
+        try:
+            accepted = plain(await asyncio.to_thread(client.ask, event.text, self._conversation_id, event.source))
+        except Exception as exc:  # noqa: BLE001
+            self._bus.emit(AskFailed(ask_id=event.ask_id, detail=_detail(exc)))
+            return
+        self._conversation_id = str(accepted["conversation_id"])
+        self._bus.emit(AskAccepted(ask_id=event.ask_id, conversation_id=self._conversation_id,
+                                   reply_id=str(accepted["reply_id"])))
+
+    def _on_new_conversation(self, _event: NewConversation) -> None:
+        self._conversation_id = None
+
+    # --- the Usage panel -----------------------------------------------------------------
+
+    def _on_ui_state(self, event: UiStateChanged) -> None:
+        # The HUD asks for a summary when the panel opens (UsageRequested); this only tracks
+        # whether it is open, so UsageRecorded refreshes it while someone is looking.
+        self._usage_open = event.expanded and event.panel == "usage"
+
+    def _on_usage_recorded(self, _event: UsageRecorded) -> None:
+        if self._usage_open and (self._usage_task is None or self._usage_task.done()):
+            self._usage_task = asyncio.get_running_loop().create_task(self._load_usage(self._usage_debounce))
+            self._tasks.add(self._usage_task)
+            self._usage_task.add_done_callback(self._tasks.discard)
+
+    async def _load_usage(self, delay: float = 0.0) -> None:
+        if delay:
+            await asyncio.sleep(delay)  # later UsageRecorded events fold into this one fetch
+        client = self._client
+        if client is None:
+            return
+        try:
+            summary = plain(await asyncio.to_thread(client.usage_summary))
+        except Exception as exc:  # noqa: BLE001
+            log.info("Usage summary unavailable: %s", _detail(exc))
+            return
+        self._bus.emit(UsageSnapshot(summary=summary))
 
     def _say(self, text: str, level: NoticeLevel = NoticeLevel.INFO) -> None:
         self._bus.emit(Notice(text=text, level=level))

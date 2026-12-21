@@ -152,8 +152,35 @@ PanelPage {
         anchors { left: left.right; leftMargin: Theme.size.spacing * 1.2; right: parent.right; top: parent.top; bottom: parent.bottom }
 
         HudText {
-            id: activityTitle
+            id: replyTitle
             anchors { left: parent.left; top: parent.top; margins: 14 }
+            text: qsTr("LAST REPLY")
+            color: Theme.color.text_dim
+            font.pixelSize: Theme.font.size - 2
+            font.letterSpacing: 2
+        }
+        Chip {
+            id: askButton
+            objectName: "askButton"
+            anchors { right: parent.right; rightMargin: 12; verticalCenter: replyTitle.verticalCenter }
+            text: qsTr("ASK · CTRL+SPACE")
+            tone: "accent"
+            onClicked: Hud.openCommandBox("")
+        }
+        HudText {
+            id: lastReply
+            objectName: "lastReply"
+            anchors { left: parent.left; right: parent.right; top: askButton.bottom; leftMargin: 14; rightMargin: 14; topMargin: 8 }
+            text: Hud.lastReply !== "" ? Hud.lastReply : qsTr("Nothing asked yet.")
+            color: Hud.lastReply !== "" ? Theme.color.text : Theme.color.text_dim
+            font.pixelSize: Theme.font.size - 1
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
+        }
+
+        HudText {
+            id: activityTitle
+            anchors { left: parent.left; top: lastReply.bottom; leftMargin: 14; topMargin: Theme.size.spacing }
             text: qsTr("ACTIVITY")
             color: Theme.color.text_dim
             font.pixelSize: Theme.font.size - 2

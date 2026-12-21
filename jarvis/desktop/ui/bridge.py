@@ -14,6 +14,20 @@ from typing import Protocol
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
+from jarvis.desktop.assistant import (
+    SERVICE_OFFLINE,
+    SHOW_PANEL_INTENT,
+    AskAccepted,
+    AskFailed,
+    AskRequested,
+    NewConversation,
+    Reply,
+    ReplyAssembler,
+    UsageRequested,
+    UsageSnapshot,
+    panel_from_outcome,
+    plain,
+)
 from jarvis.desktop.config.settings import SettingsStore, UiSettings
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.events import (
@@ -22,6 +36,7 @@ from jarvis.kernel.events import (
     ApprovalDecisionFailed,
     ApprovalRequested,
     ApprovalResolved,
+    AssistantReply,
     AudioLevel,
     CameraState,
     CameraStatus,
@@ -40,6 +55,7 @@ from jarvis.kernel.events import (
     ServiceState,
     ServiceStatus,
     UiStateChanged,
+    UsageRecorded,
 )
 from jarvis.desktop.input.keyboard import KEY_HELP, map_key
 from jarvis.desktop.ui.models import KeyedListModel
@@ -49,7 +65,9 @@ from jarvis.desktop.ui.theme import ThemeController
 log = logging.getLogger(__name__)
 
 WAVE_BARS = 64
-PANEL_TITLES = {"home": "Home", "jobs": "Jobs", "connectors": "Connectors", "settings": "Settings"}
+PANEL_TITLES = {"home": "Home", "jobs": "Jobs", "connectors": "Connectors", "settings": "Settings", "usage": "Usage"}
+#: Exchanges (question and reply) kept in the scrollable reply list.
+EXCHANGE_LIMIT = 8
 #: With no voice pipeline yet, listening ends on its own after this long.
 LISTEN_TIMEOUT_MS = 8000
 #: How the header shows the link to the engine service: label and tone (see Tones.js).
@@ -76,6 +94,37 @@ def format_when(when: datetime | None) -> str:
     return when.astimezone().strftime("%a %H:%M") if when else ""
 
 
+def usage_view(summary: dict[str, object] | None) -> dict[str, object]:
+    """A UsageSummary (as a dict) in the shape the Usage panel binds to; None means not loaded yet."""
+    s = summary or {}
+    cap = s.get("cap_inr")
+    month = float(s.get("month_inr") or 0.0)
+    providers = []
+    for item in s.get("by_provider") or []:  # type: ignore[union-attr]
+        p = plain(item)
+        providers.append({
+            "provider": str(p.get("provider", "")),
+            "model": str(p.get("model", "")),
+            "calls": int(p.get("calls") or 0),
+            "tokens": int(p.get("input_tokens") or 0) + int(p.get("output_tokens") or 0),
+            "costInr": float(p.get("cost_inr") or 0.0),
+            "fallbacks": int(p.get("fallbacks") or 0),
+        })
+    has_cap = cap is not None and float(cap) > 0  # type: ignore[arg-type]
+    return {
+        "loaded": summary is not None,
+        "todayInr": float(s.get("today_inr") or 0.0),
+        "monthInr": month,
+        "todayCalls": int(s.get("today_calls") or 0),
+        "monthCalls": int(s.get("month_calls") or 0),
+        "providers": providers,
+        "hasCap": has_cap,
+        "capInr": float(cap) if has_cap else 0.0,  # type: ignore[arg-type]
+        "capFraction": min(1.0, month / float(cap)) if has_cap else 0.0,  # type: ignore[arg-type]
+        "capReached": bool(s.get("cap_reached")),
+    }
+
+
 class HudBridge(QObject):
     expandedChanged = Signal()
     stateChanged = Signal()
@@ -89,6 +138,10 @@ class HudBridge(QObject):
     serviceChanged = Signal()
     approvalsChanged = Signal()
     sheetChanged = Signal()
+    commandBoxChanged = Signal()
+    commandBoxOpened = Signal(str)
+    repliesChanged = Signal()
+    usageChanged = Signal()
 
     noticeShown = Signal(str, str)
     selectRequested = Signal()
@@ -135,6 +188,16 @@ class HudBridge(QObject):
         self._sheet_focus = "approve"
         self._sheet_busy = False
         self._sheet_shown: str | None = None  # the approval the open sheet is displaying
+        # The command box, the replies it brings back, and the Usage panel.
+        self._box_open = False
+        self._box_seed = ""
+        self._box_error = ""
+        self._assembler = ReplyAssembler()
+        self._ask_for_reply: dict[str, str] = {}  # reply_id -> ask_id
+        self._waiting: set[str] = set()  # ask ids whose reply hasn't finished
+        self._completed: set[str] = set()
+        self._last_reply = ""
+        self._usage: dict[str, object] = usage_view(None)
 
         self.jobs = KeyedListModel(
             ["jobId", "title", "jobState", "progress", "detail", "when"], "jobId", newest_first=True, limit=50,
@@ -144,6 +207,10 @@ class HudBridge(QObject):
                                          parent=self)
         self.notices = KeyedListModel(["noticeId", "text", "level", "time"], "noticeId", newest_first=True,
                                       limit=30, parent=self)
+        self.exchanges = KeyedListModel(
+            ["exchangeId", "prompt", "text", "done", "fallback", "error", "outcome"], "exchangeId",
+            limit=EXCHANGE_LIMIT, parent=self,
+        )
 
         self._listen_timer = QTimer(self)
         self._listen_timer.setSingleShot(True)
@@ -161,6 +228,11 @@ class HudBridge(QObject):
         bus.subscribe(ApprovalRequested, self._on_approval_requested)
         bus.subscribe(ApprovalResolved, self._on_approval_resolved)
         bus.subscribe(ApprovalDecisionFailed, self._on_decision_failed)
+        bus.subscribe(AskAccepted, self._on_ask_accepted)
+        bus.subscribe(AskFailed, self._on_ask_failed)
+        bus.subscribe(AssistantReply, self._on_reply)
+        bus.subscribe(UsageSnapshot, self._on_usage_snapshot)
+        bus.subscribe(UsageRecorded, self._on_usage_recorded)
         theme.loadFailed.connect(lambda reason: self._say(f"Theme not applied: {reason}", NoticeLevel.WARNING))
 
     # --- state --------------------------------------------------------------
@@ -188,6 +260,8 @@ class HudBridge(QObject):
             self.zoomChanged.emit()
         self.stateChanged.emit()
         self._bus.emit(UiStateChanged(expanded=new.expanded, listening=new.listening, panel=new.panel, zoom=new.zoom))
+        if new.expanded and new.panel == "usage" and not (old.expanded and old.panel == "usage"):
+            self._bus.emit(UsageRequested())
 
     def _listen_timed_out(self) -> None:
         self._set_state(replace(self._state, listening=False))
@@ -196,6 +270,9 @@ class HudBridge(QObject):
 
     def _on_input(self, event: InputEvent) -> None:
         if self._sheet_takes(event):
+            return
+        if self._box_open and event.kind is InputKind.DISMISS:
+            self.closeCommandBox()
             return
         new, effect = reduce(self._state, event)
         self._set_state(new)
@@ -241,6 +318,9 @@ class HudBridge(QObject):
                 self._say(f"Theme: {self._theme.theme.name}.")
             case Command.QUIT:
                 self.quitRequested.emit()
+                return
+            case Command.OPEN_COMMAND_BOX:
+                self.openCommandBox("")
                 return
             case _:
                 return
@@ -357,6 +437,8 @@ class HudBridge(QObject):
             # Spending, messaging or irreversible: a stray Enter must not approve it.
             self._sheet_focus = "reject" if row and row["onScreen"] else "approve"
         shown = self._sheet_id if self._sheet_open() else None
+        if shown and self._box_open:
+            self.closeCommandBox()  # Enter must decide the sheet, not send a half-typed question
         if shown != self._sheet_shown and row and row["onScreen"] and shown:
             self._bus.emit(ConfirmationShown(approval_id=str(row["approvalId"])))
         self._sheet_shown = shown
@@ -390,6 +472,70 @@ class HudBridge(QObject):
             on_screen_only=bool(row["onScreen"]),
             tool_name=str(row["tool"]) or None,
         ))
+
+    # --- the assistant: command box, replies and usage ---------------------------
+
+    def _on_ask_accepted(self, event: AskAccepted) -> None:
+        if self.exchanges.find(event.ask_id) is None:
+            return  # asked by another HUD session or after "new conversation"
+        self._ask_for_reply[event.reply_id] = event.ask_id
+        reply = self._assembler.get(event.reply_id)
+        if reply is not None:  # the stream beat the REST answer
+            self._show_reply(event.ask_id, reply)
+
+    def _on_ask_failed(self, event: AskFailed) -> None:
+        row = self.exchanges.find(event.ask_id)
+        if row is None:
+            return
+        self.exchanges.upsert({"exchangeId": event.ask_id, "done": True, "error": event.detail})
+        self._waiting.discard(event.ask_id)
+        self.repliesChanged.emit()
+        # Give the question back so it can be sent again.
+        self._box_error = event.detail if event.detail == SERVICE_OFFLINE else f"Not sent: {event.detail}"
+        self.openCommandBox(str(row["prompt"]), keep_error=True)
+
+    def _on_reply(self, event: AssistantReply) -> None:
+        reply, _finished = self._assembler.add(event)
+        ask_id = self._ask_for_reply.get(event.reply_id)
+        if ask_id is not None:
+            self._show_reply(ask_id, reply)
+
+    def _show_reply(self, ask_id: str, reply: Reply) -> None:
+        self.exchanges.upsert({
+            "exchangeId": ask_id,
+            "text": reply.text,
+            "done": reply.done,
+            "fallback": reply.fallback,
+            "error": reply.error,
+            "outcome": reply.outcome,
+        })
+        if reply.done:
+            self._waiting.discard(ask_id)
+            self._last_reply = reply.text or reply.error
+        self.repliesChanged.emit()
+        if reply.done and ask_id not in self._completed:
+            self._completed.add(ask_id)
+            self._reply_finished(reply)
+
+    def _reply_finished(self, reply: Reply) -> None:
+        if reply.intent == SHOW_PANEL_INTENT:
+            panel = panel_from_outcome(reply.outcome)
+            if panel is not None:
+                self._bus.emit(InputEvent(kind=InputKind.SHOW_PANEL, source=InputSource.KEYBOARD, target=panel))
+        if reply.text and not reply.error:
+            self.speak(reply.text)
+
+    def speak(self, text: str) -> None:
+        """Text-to-speech hook: replies are spoken as well as shown. A no-op until voice (step 4)."""
+
+    def _on_usage_snapshot(self, event: UsageSnapshot) -> None:
+        self._usage = usage_view(event.summary)
+        self.usageChanged.emit()
+
+    def _on_usage_recorded(self, event: UsageRecorded) -> None:
+        if event.cap_reached and not self._usage["capReached"]:
+            self._usage = {**self._usage, "capReached": True}
+            self.usageChanged.emit()
 
     def set_fps(self, fps: float) -> None:
         if abs(fps - self._fps) >= 0.5:
@@ -458,6 +604,73 @@ class HudBridge(QObject):
             self._set_state(replace(self._state, expanded=True))
         self._refresh_sheet()
 
+    @Slot(str)
+    def openCommandBox(self, seed: str = "", keep_error: bool = False) -> None:
+        """Open the command box, optionally with text already typed (type-ahead, or a failed ask)."""
+        if self._sheet_open() and self._state.expanded:
+            return  # the confirmation sheet has the keyboard
+        if not keep_error:
+            self._box_error = ""
+        self._box_open, self._box_seed = True, seed
+        if not self._state.expanded:
+            self._set_state(replace(self._state, expanded=True, listening=False))
+        self.commandBoxChanged.emit()
+        self.commandBoxOpened.emit(seed)
+
+    @Slot(str, result=bool)
+    def typeAhead(self, text: str) -> bool:
+        """A printable key no shortcut uses, typed while the panel is open: start a question with it."""
+        if not self._state.expanded or self._box_open or self._sheet_open():
+            return False
+        if len(text) != 1 or not text.isprintable() or text.isspace():
+            return False
+        self.openCommandBox(text)
+        return True
+
+    @Slot()
+    def closeCommandBox(self) -> None:
+        if self._box_open:
+            self._box_open, self._box_seed, self._box_error = False, "", ""
+            self.commandBoxChanged.emit()
+
+    @Slot(str, result=bool)
+    def submit(self, text: str) -> bool:
+        """Send a question; False (and the box keeps the text) when it can't be sent."""
+        text = text.strip()
+        if not text:
+            return False
+        if self._live and self._service is not ServiceState.CONNECTED:
+            self._box_error = SERVICE_OFFLINE
+            self.commandBoxChanged.emit()
+            return False
+        ask = AskRequested(text=text)
+        self.exchanges.upsert({"exchangeId": ask.ask_id, "prompt": text, "text": "", "done": False,
+                               "fallback": False, "error": "", "outcome": ""})
+        self._waiting.add(ask.ask_id)
+        self._box_seed, self._box_error = "", ""
+        self.commandBoxChanged.emit()
+        self.repliesChanged.emit()
+        self._bus.emit(ask)
+        return True
+
+    @Slot()
+    def toggleReplies(self) -> None:
+        self._settings.show_replies = not self._settings.show_replies
+        self._store.save(self._settings)
+        self.settingsChanged.emit()
+
+    @Slot()
+    def newConversation(self) -> None:
+        """Start over: the next question opens a new conversation in the engine."""
+        self.exchanges.clear()
+        self._assembler.clear()
+        self._ask_for_reply.clear()
+        self._waiting.clear()
+        self._completed.clear()
+        self._last_reply = ""
+        self.repliesChanged.emit()
+        self._bus.emit(NewConversation())
+
     @Slot()
     def collapseFinished(self) -> None:
         if not self._state.expanded:
@@ -506,6 +719,16 @@ class HudBridge(QObject):
     approval = Property("QVariantMap", lambda self: dict(self._approvals.get(self._sheet_id or "", {})),
                         notify=sheetChanged)
 
+    commandBoxOpen = Property(bool, lambda self: self._box_open, notify=commandBoxChanged)
+    commandSeed = Property(str, lambda self: self._box_seed, notify=commandBoxChanged)
+    commandError = Property(str, lambda self: self._box_error, notify=commandBoxChanged)
+    showReplies = Property(bool, lambda self: self._settings.show_replies, notify=settingsChanged)
+    replyActive = Property(bool, lambda self: bool(self._waiting), notify=repliesChanged)
+    lastReply = Property(str, lambda self: self._last_reply, notify=repliesChanged)
+    exchangeCount = Property(int, lambda self: self.exchanges.rowCount(), notify=repliesChanged)
+    usage = Property("QVariantMap", lambda self: dict(self._usage), notify=usageChanged)
+
+    exchangeModel = Property(QObject, lambda self: self.exchanges, constant=True)
     jobModel = Property(QObject, lambda self: self.jobs, constant=True)
     connectorModel = Property(QObject, lambda self: self.connectors, constant=True)
     noticeModel = Property(QObject, lambda self: self.notices, constant=True)

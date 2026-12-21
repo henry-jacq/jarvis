@@ -71,6 +71,17 @@ class KeyedListModel(QAbstractListModel):
             self.endRemoveRows()
         self.countChanged.emit()
 
+    def clear(self) -> None:
+        if not self._rows:
+            return
+        self.beginResetModel()
+        self._rows.clear()
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def find(self, key: Any) -> dict[str, Any] | None:
+        return next((dict(r) for r in self._rows if r[self._key] == key), None)
+
     def rows(self) -> list[dict[str, Any]]:
         return [dict(r) for r in self._rows]
 

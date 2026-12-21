@@ -94,3 +94,12 @@ def test_shift_does_not_block_mapping() -> None:
     event = map_key(K.Key_Backtab.value, SHIFT)
     assert isinstance(event, InputEvent)
     assert event.kind is InputKind.PREV_PANEL
+
+
+def test_ctrl_space_opens_the_command_box_and_plain_space_still_wakes() -> None:
+    ctrl = Qt.KeyboardModifier.ControlModifier.value
+    event = map_key(Qt.Key.Key_Space.value, ctrl)
+    assert isinstance(event, CommandEvent) and event.command is Command.OPEN_COMMAND_BOX
+    assert map_key(Qt.Key.Key_Space.value, ctrl, auto_repeat=True) is None
+    assert map_key(Qt.Key.Key_Space.value, 0).kind is InputKind.WAKE
+    assert map_key(Qt.Key.Key_5.value, 0).target == "usage"
