@@ -85,6 +85,8 @@ class Command(StrEnum):
     TOGGLE_FPS = "toggle_fps"
     TOGGLE_MIC = "toggle_mic"
     TOGGLE_CAMERA = "toggle_camera"
+    #: Voice input: the "hey jarvis" wake word, speech-to-text and spoken replies.
+    TOGGLE_VOICE = "toggle_voice"
     TOGGLE_OPAQUE = "toggle_opaque"
     CYCLE_THEME = "cycle_theme"
     QUIT = "quit"

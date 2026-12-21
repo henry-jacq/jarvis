@@ -26,6 +26,7 @@ from jarvis.kernel.bus import EventBus
 from jarvis.kernel.config import HOME_ENV, jarvis_home
 from jarvis.kernel.events import InputEvent, InputKind, InputSource
 from jarvis.desktop.gesture.controller import GestureController
+from jarvis.desktop.voice.controller import VoiceController
 from jarvis.desktop.input.audio import LevelMeter
 from jarvis.desktop.input.mock_source import MockSource
 from jarvis.desktop.service_bridge import ServiceBridge
@@ -56,6 +57,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="turn on hand gestures through the webcam (remembered; G toggles them)")
     p.add_argument("--get-gesture-model", action="store_true",
                    help="download and verify the hand model for gestures (about 8 MB), then exit")
+    p.add_argument("--voice", action="store_true",
+                   help="turn on voice: the \"hey jarvis\" wake word, offline speech-to-text and spoken replies "
+                        "(remembered; V toggles it)")
+    p.add_argument("--get-voice-models", action="store_true",
+                   help="download and verify the offline voice models (about 550 MB), then exit")
     p.add_argument("--gesture-debug", action="store_true",
                    help="show a small overlay with hand landmarks, pose, armed state and latency")
     p.add_argument("--gesture-record", metavar="NAME",
@@ -160,6 +166,8 @@ class DesktopApp:
             self.settings.audio_source = "mic"
         if args.gestures:
             self.settings.gestures_enabled = True
+        if args.voice:
+            self.settings.voice_enabled = True
 
         self.theme = ThemeController(self.settings.theme)
         self.settings.theme = self.theme.theme_id
@@ -168,10 +176,12 @@ class DesktopApp:
         self.live = not (args.demo or args.benchmark or _gesture_tool(args))
         # The camera never opens in --demo or HUD benchmark runs; gesture tools always need it.
         self.gestures = GestureController(self.bus) if self.live or _gesture_tool(args) else None
+        # Voice: the real microphone pipeline live; a scripted turn (no mic, no sound) in --demo.
+        self.voice, self.speech = _voice_parts(self.bus, args, self.live)
         self.gesture_debug = GestureDebug(mirror=_gesture_mirror(args))
         self.gesture_tool: QObject | None = None
         self.hud = HudBridge(self.bus, self.theme, self.settings, self.store, audio=self.audio, live=self.live,
-                             gestures=self.gestures)
+                             gestures=self.gestures, voice=self.voice, speech=self.speech)
         self.mock = None if self.live else MockSource(self.bus)
         self.service = ServiceBridge(self.bus) if self.live else None
         self.stats = FrameStats()
@@ -216,6 +226,8 @@ class DesktopApp:
             self._start_gesture_tool()
         elif self.gestures is not None and self.settings.gestures_enabled:
             self.settings.gestures_enabled = self.gestures.set_enabled(True)
+        if self.voice is not None and self.settings.voice_enabled:
+            self.settings.voice_enabled = self.voice.set_enabled(True)
         if self.args.expanded:
             self.bus.emit(InputEvent(kind=InputKind.SELECT, source=InputSource.KEYBOARD))
         if self.args.benchmark:
@@ -230,6 +242,12 @@ class DesktopApp:
             enabled = self.settings.gestures_enabled
             self.gestures.stop()
             self.settings.gestures_enabled = enabled  # remembered for next start
+        if self.voice is not None:
+            enabled = self.settings.voice_enabled
+            self.voice.stop()
+            self.settings.voice_enabled = enabled  # remembered for next start
+        if self.speech is not None:
+            self.speech.close()
         if self.mock is not None:
             await self.mock.stop()
         if self.service is not None:
@@ -292,6 +310,40 @@ class DesktopApp:
         self.quit(0 if passed else 1)
 
 
+def _voice_parts(bus: EventBus, args: argparse.Namespace, live: bool) -> tuple[object, object]:
+    """The voice controller and Jarvis's speech for this run (None for benchmarks and gesture tools)."""
+    if args.benchmark or _gesture_tool(args):
+        return None, None
+    from jarvis.desktop.voice.speech_control import demo_speech, piper_speech
+
+    if live:
+        return VoiceController(bus), piper_speech(bus)
+    from jarvis.desktop.voice.demo import make_demo_voice_source
+
+    return VoiceController(bus, factory=make_demo_voice_source), demo_speech(bus)
+
+
+def get_voice_models() -> int:
+    from jarvis.desktop.voice.models import ModelError, download_models, missing, models_dir, total_size
+
+    root = models_dir()
+    todo = missing(root, verify=True)
+    if not todo:
+        print(f"Voice models ready (SHA-256 verified): {root}")
+        return 0
+    print(f"Downloading {len(todo)} voice model file(s), {total_size(todo) / 1e6:.0f} MB, into {root}")
+    try:
+        download_models(root, on_file=lambda item: print(f"  {item.path} ({item.size / 1e6:.1f} MB)"))
+    except (ModelError, OSError) as exc:
+        print(f"Voice models not installed: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # network errors from httpx
+        print(f"Voice models not installed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Voice models ready (SHA-256 verified): {root}")
+    return 0
+
+
 def get_gesture_model() -> int:
     from jarvis.desktop.gesture.model import ModelError, ensure_model, model_path
 
@@ -328,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.get_gesture_model:
         return get_gesture_model()
+    if args.get_voice_models:
+        return get_voice_models()
     if args.gesture_record_list:
         return print_record_list()
     logging.basicConfig(

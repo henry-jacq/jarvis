@@ -82,13 +82,14 @@ def make_stack(qapp: QGuiApplication, tmp_path: Path) -> Iterator[Callable[..., 
     created: list[Stack] = []
 
     def factory(themes_dir: Path = THEMES_DIR, theme_id: str = DEFAULT_THEME, live: bool = False,
-                gestures: object = None, gesture_debug: object = None) -> Stack:
+                gestures: object = None, gesture_debug: object = None, voice: object = None,
+                speech: object = None) -> Stack:
         bus = EventBus()
         store = SettingsStore(tmp_path / "settings.json")
         settings = store.load()
         theme = ThemeController(theme_id, themes_dir)
         settings.theme = theme.theme_id
-        hud = HudBridge(bus, theme, settings, store, live=live, gestures=gestures)
+        hud = HudBridge(bus, theme, settings, store, live=live, gestures=gestures, voice=voice, speech=speech)
         mock = MockSource(bus)
         expose(theme, hud, gesture_debug)
         engine = QQmlApplicationEngine()

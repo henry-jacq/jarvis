@@ -94,7 +94,8 @@ Item {
         anchors { right: parent.right; rightMargin: Theme.size.spacing * 1.5; verticalCenter: parent.verticalCenter }
         spacing: Theme.size.spacing * 0.5
 
-        Chip { visible: Hud.micLive; text: qsTr("MIC LIVE"); tone: "danger" }
+        Chip { objectName: "listeningChip"; visible: Hud.voiceListening && !Hud.micLive; text: qsTr("LISTENING"); tone: "accent" }
+        Chip { objectName: "micChip"; visible: Hud.micLive; text: qsTr("MIC LIVE"); tone: "danger" }
         Chip { objectName: "camChip"; visible: Hud.camLive; text: qsTr("CAM LIVE"); tone: "danger" }
         Chip {
             objectName: "approvalsChip"

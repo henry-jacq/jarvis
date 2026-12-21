@@ -182,7 +182,7 @@ Tests: 71 new (65 in `tests/engine/assistant/`, 6 in `tests/service/test_assista
   - **End-to-end check:** on a scratch home with the mock provider, `jarvis ask` streams a reply from a real `jarvis serve`, and usage is recorded (one call, Rs 0, cap Rs 1,000).
   - 495 tests pass (21 skipped: the 20 live-Gemini intent tests and the gesture fixture replay); the HUD runs at about 143 fps.
 - **Next:**
-  - **Steps 3 and 4 (voice):** wait for the owner to confirm the microphone works.
+  - **Steps 3 and 4 (voice):** code done 2026-12-22 (see below); the live microphone session waits for the owner to confirm the mic works.
   - **Step 5 (exit run):** needs `jarvis secrets set GEMINI_API_KEY`, then `uv run pytest -m live_llm` and the fallback test.
 - **Known issue found in step 1:** the scheduler's `calculate_next_run` ignores cron fields and the timezone. A routine like "every weekday at 9" is stored correctly (`cron:0 9 * * 1-5`, Asia/Kolkata) but fires every 24 hours from creation. This bug predates Phase 3; fix it before relying on routines (Phase 5 owns the job engine).
 - **Step 5, intent exit criterion: met (2026-12-21).**
@@ -193,3 +193,58 @@ Tests: 71 new (65 in `tests/engine/assistant/`, 6 in `tests/service/test_assista
     - the intent guide now sends work on files and documents to `task.run`, sets the job `status` when the user names one, and always gives a `key` to forget;
     - a panel request that names no panel is filled in from the user's words.
   - **Fallback exit criterion: PENDING (owner's call, 2026-12-21).** It needs Ollama, which isn't installed. Until it's tested, Gemini errors that outlast the retries produce the one-line offline reply. To finish it: install Ollama, run `ollama pull llama3.2`, then make Gemini unreachable and check that the reply comes from Ollama with the fallback tag.
+- **Steps 3 and 4, voice: code done (2026-12-22); live mic session PENDING.** The mic is untested, so nothing here has opened a real microphone or played a sound: every test uses WAV files, synthesised speech or fakes.
+  - **Layout:** `jarvis/desktop/voice/`. It mirrors gesture capture:
+    - a spawned voice process (`process.py`) with a drop-oldest queue;
+    - a GUI-side source that polls it (`source.py`);
+    - a lazy controller (`controller.py`);
+    - a pure state machine (`pipeline.py`): wake word, then record, then the VAD finds the end of speech (0.8 s of silence, 12 s at most, gives up after 5 s with no speech), then transcribe.
+  - **Engines** (`engines.py`):
+    - openWakeWord "hey jarvis" through ONNX Runtime;
+    - Silero VAD v5 run directly as ONNX (no PyTorch);
+    - faster-whisper `small.en`, int8 on the CPU;
+    - Piper `en_GB-alan-medium`.
+
+    No PyTorch, TensorFlow or tflite is installed: a `[tool.uv]` override drops openWakeWord's Linux-only `tflite-runtime` requirement. The new packages take about 350 MB.
+  - **Models:** `jarvis desktop --get-voice-models` downloads 10 pinned files (555 MB) into `JARVIS_HOME/models/voice/`, each checked against its SHA-256 and size, written atomically, from a release tag or a commit revision. Nothing ever downloads implicitly: the voice process sets the Hugging Face offline variables and loads local paths only.
+
+    | Part | Files | Size |
+    |---|---|---|
+    | Wake word (openWakeWord v0.5.1) | melspectrogram, embedding, hey_jarvis_v0.1 | 3.7 MB |
+    | VAD (Silero v5.1.2) | silero_vad.onnx | 2.3 MB |
+    | Speech-to-text (Systran/faster-whisper-small.en) | model.bin, config, tokenizer, vocabulary | 486 MB |
+    | Voice (rhasspy/piper-voices, en_GB alan medium) | .onnx and .onnx.json | 63 MB |
+
+  - **HUD:**
+    - `--voice` or `V` toggles voice; the setting persists and is off by default;
+    - a subtle LISTENING chip shows while waiting for the wake word, and MIC LIVE while recording;
+    - `M` is still the hard mic switch, and it stops voice too;
+    - the wake word emits the same `WAKE` InputEvent as the palm and the hotkey;
+    - a transcript is asked exactly like typed text (`source="voice"`) and appears in the command box;
+    - missing models or no mic give one notice with a hint, and everything else keeps working;
+    - the Settings panel gains Voice and Speak replies rows.
+  - **Speech:**
+    - replies are spoken by Piper in a worker thread, starting at the first sentence boundary while a reply streams;
+    - they're spoken only while voice is on and the desktop setting `speak_replies` is set (default on; no persona route exists to the desktop yet);
+    - barge-in: Esc (which then only silences), a new wake word or a new question stops speech within about one 50 ms block;
+    - the waveform follows the speech level.
+  - **`--demo`:** V plays a scripted voice turn labelled "Demo voice: …", with no mic. Speech is silent, and only the waveform moves.
+  - **Measured on this laptop** (model-backed tests, `JARVIS_VOICE_MODELS=<models folder> uv run pytest tests/desktop/voice/test_real_models.py -s`):
+    - Piper to Whisper round trip: "What is the system status?" came back exactly;
+    - wake word: 0.996 and 0.998 on two Piper "hey Jarvis" phrasings, under 0.5 on other speech;
+    - VAD: found speech within 0.25 s of the true start and end;
+    - a whole voice turn from a WAV file (wake word, then "Show me the jobs panel.") gave the right transcript;
+    - Whisper takes about 1.5 s per request on the CPU, whatever the thread count, because it always encodes a 30 s window. That's slower than the plan's 300 to 600 ms. If it feels slow in the mic session, the options are `base.en` (about 3 times faster, slightly less accurate) or CUDA on the RTX 3050;
+    - Piper speaks 3.9 s of speech in 126 ms.
+  - **Tests:** 59 new in `tests/desktop/voice/` (7 of them model-backed, skipped by default). The suite gives 552 passed, 28 skipped; the HUD runs at 132.8 fps.
+
+### Owner mic session (when the microphone is confirmed working)
+
+1. Check the mic in Windows first: Settings → System → Sound → Input → "Test your microphone".
+2. Run `uv run jarvis desktop --get-voice-models` once: about 555 MB, SHA-256 verified.
+3. Run `uv run jarvis desktop --voice`. The header shows LISTENING.
+4. Say "Hey Jarvis", pause briefly, then "what's the system status?". MIC LIVE should light while you speak, the question should appear in the command box, and the reply should be shown and spoken.
+5. Barge-in: while Jarvis talks, press Esc, or say "Hey Jarvis" again; speech should stop at once.
+6. False triggers: leave voice on for 10 minutes of normal talk, TV or music, and count any wake-ups.
+7. Distance: try the wake word from 1 m and 3 m, and note any misses.
+8. Record what you find here: wake hits and misses, false wakes, the time from end of speech to reply, and whether the voice is pleasant. If transcription feels slow, try `base.en` or CUDA next.

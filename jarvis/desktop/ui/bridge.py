@@ -8,6 +8,7 @@ HUD shows comes back from the bus into the properties below.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import replace
 from datetime import datetime
 from typing import Protocol
@@ -58,6 +59,7 @@ from jarvis.kernel.events import (
     UsageRecorded,
 )
 from jarvis.desktop.input.keyboard import KEY_HELP, map_key
+from jarvis.desktop.voice.events import MIC_OPEN, VoiceLevel, VoiceState, VoiceStatus, VoiceTranscript
 from jarvis.desktop.ui.models import KeyedListModel
 from jarvis.desktop.ui.state import HudState, reduce
 from jarvis.desktop.ui.theme import ThemeController
@@ -68,8 +70,21 @@ WAVE_BARS = 64
 PANEL_TITLES = {"home": "Home", "jobs": "Jobs", "connectors": "Connectors", "settings": "Settings", "usage": "Usage"}
 #: Exchanges (question and reply) kept in the scrollable reply list.
 EXCHANGE_LIMIT = 8
-#: With no voice pipeline yet, listening ends on its own after this long.
+#: Listening (after a wake) ends on its own after this long if nothing is asked.
 LISTEN_TIMEOUT_MS = 8000
+#: While voice levels arrive, the waveform ignores the level meter for this long.
+VOICE_LEVEL_HOLD_S = 0.3
+#: How the HUD names each voice state (Settings panel and the header chip).
+VOICE_LABELS: dict[VoiceState, str] = {
+    VoiceState.OFF: "Off",
+    VoiceState.STARTING: "Starting",
+    VoiceState.LISTENING: "Listening for \"hey Jarvis\"",
+    VoiceState.RECORDING: "Recording",
+    VoiceState.TRANSCRIBING: "Transcribing",
+    VoiceState.MODELS_MISSING: "Models missing",
+    VoiceState.NO_MIC: "No microphone",
+    VoiceState.ERROR: "Stopped (error)",
+}
 #: How the header shows the link to the engine service: label and tone (see Tones.js).
 SERVICE_CHIPS: dict[ServiceState, tuple[str, str]] = {
     ServiceState.DEMO: ("DEMO", "dim"),
@@ -88,6 +103,23 @@ class AudioControl(Protocol):
 
 class GestureControl(Protocol):
     def set_enabled(self, enabled: bool) -> bool: ...
+
+
+class VoiceControl(Protocol):
+    def set_enabled(self, enabled: bool) -> bool: ...
+
+
+class SpeechOutput(Protocol):
+    """Jarvis's voice (jarvis.desktop.voice.speech_control.SpeechControl)."""
+
+    @property
+    def speaking(self) -> bool: ...
+
+    def say(self, text: str) -> None: ...
+
+    def stream(self, key: str, text: str, final: bool) -> None: ...
+
+    def stop(self) -> None: ...
 
 
 def format_when(when: datetime | None) -> str:
@@ -132,6 +164,7 @@ class HudBridge(QObject):
     levelsChanged = Signal()
     micLiveChanged = Signal()
     cameraChanged = Signal()
+    voiceChanged = Signal()
     settingsChanged = Signal()
     statsChanged = Signal()
     fpsChanged = Signal()
@@ -160,6 +193,8 @@ class HudBridge(QObject):
         parent: QObject | None = None,
         live: bool = False,
         gestures: GestureControl | None = None,
+        voice: VoiceControl | None = None,
+        speech: SpeechOutput | None = None,
     ) -> None:
         super().__init__(parent)
         self._bus = bus
@@ -173,6 +208,11 @@ class HudBridge(QObject):
         self._mic_live = False
         self._gestures = gestures
         self._camera = CameraState.OFF
+        self._voice = voice
+        self._voice_state = VoiceState.OFF
+        self._speech = speech
+        self._voice_level_until = 0.0
+        self._spoken_asks: set[str] = set()  # replies being spoken as they stream
         self._fps = 0.0
         self._running = 0
         self._connected = 0
@@ -224,6 +264,9 @@ class HudBridge(QObject):
         bus.subscribe(Notice, self._on_notice)
         bus.subscribe(AudioLevel, self._on_level)
         bus.subscribe(CameraStatus, self._on_camera)
+        bus.subscribe(VoiceStatus, self._on_voice_status)
+        bus.subscribe(VoiceLevel, self._on_voice_level)
+        bus.subscribe(VoiceTranscript, self._on_transcript)
         bus.subscribe(ServiceStatus, self._on_service)
         bus.subscribe(ApprovalRequested, self._on_approval_requested)
         bus.subscribe(ApprovalResolved, self._on_approval_resolved)
@@ -271,6 +314,10 @@ class HudBridge(QObject):
     def _on_input(self, event: InputEvent) -> None:
         if self._sheet_takes(event):
             return
+        if event.kind in (InputKind.WAKE, InputKind.DISMISS) and self._speech is not None and self._speech.speaking:
+            self._speech.stop()  # barge-in: a wake word, the palm or Esc stops Jarvis talking
+            if event.kind is InputKind.DISMISS:
+                return  # Esc only silenced him; the next one collapses
         if self._box_open and event.kind is InputKind.DISMISS:
             self.closeCommandBox()
             return
@@ -295,6 +342,14 @@ class HudBridge(QObject):
                 s.opaque = not s.opaque
                 self._say("Opaque panel." if s.opaque else "Glass panel.")
             case Command.TOGGLE_MIC:
+                if self._voice_on():
+                    # M is the hard microphone switch: it stops voice too.
+                    self._stop_voice()
+                    s.audio_source = self._audio.set_source("fake") if self._audio else "fake"
+                    self._say("Microphone off. Voice stopped.")
+                    self._store.save(s)
+                    self.settingsChanged.emit()
+                    return
                 wanted = "fake" if s.audio_source == "mic" else "mic"
                 s.audio_source = self._audio.set_source(wanted) if self._audio else "fake"
                 if s.audio_source == "mic":
@@ -312,6 +367,15 @@ class HudBridge(QObject):
                     self._say("Gesture camera off.")
                 elif s.gestures_enabled:
                     self._say("Gesture camera on. Frames stay on this machine; open palm wakes me.")
+            case Command.TOGGLE_VOICE:
+                if self._voice is None:
+                    self._say("Voice isn't available here (benchmark or tool mode).")
+                    return
+                if self._voice_on() or self._voice_state is VoiceState.STARTING:
+                    self._stop_voice()
+                    self._say("Voice off.")
+                else:
+                    s.voice_enabled = self._voice.set_enabled(True)
             case Command.CYCLE_THEME:
                 self._theme.cycle()
                 s.theme = self._theme.theme_id
@@ -364,13 +428,62 @@ class HudBridge(QObject):
         self.noticeShown.emit(event.text, event.level.value)
 
     def _on_level(self, event: AudioLevel) -> None:
-        self._levels.pop(0)
-        self._levels.append(event.level)
-        self._level = event.level
-        self.levelsChanged.emit()
+        if time.monotonic() < self._voice_level_until:
+            return  # the waveform is following the voice (recording or speaking)
+        self._push_level(event.level)
         if event.live != self._mic_live:
             self._mic_live = event.live
             self.micLiveChanged.emit()
+
+    def _push_level(self, level: float) -> None:
+        self._levels.pop(0)
+        self._levels.append(level)
+        self._level = level
+        self.levelsChanged.emit()
+
+    # --- voice ----------------------------------------------------------------------
+
+    def _voice_on(self) -> bool:
+        return self._voice_state in MIC_OPEN or self._voice_state is VoiceState.STARTING
+
+    def _stop_voice(self) -> None:
+        if self._voice is not None:
+            self._voice.set_enabled(False)
+        self._settings.voice_enabled = False
+        if self._speech is not None:
+            self._speech.stop()
+
+    def _on_voice_status(self, event: VoiceStatus) -> None:
+        if event.state is self._voice_state:
+            return
+        was_mic = self._voice_state in MIC_OPEN
+        was_recording = self._voice_state in (VoiceState.RECORDING, VoiceState.TRANSCRIBING)
+        self._voice_state = event.state
+        if event.state not in MIC_OPEN and event.state is not VoiceState.STARTING:
+            # A problem or a stop: voice is off until asked again (models missing, no mic, ...).
+            if event.state is not VoiceState.OFF and self._settings.voice_enabled:
+                self._settings.voice_enabled = False
+                self._store.save(self._settings)
+        self.voiceChanged.emit()
+        self.settingsChanged.emit()
+        recording = event.state in (VoiceState.RECORDING, VoiceState.TRANSCRIBING)
+        if was_mic != (event.state in MIC_OPEN) or was_recording != recording:
+            self.micLiveChanged.emit()
+
+    def _on_voice_level(self, event: VoiceLevel) -> None:
+        if event.kind == "mic" and self._voice_state is not VoiceState.RECORDING:
+            return
+        self._voice_level_until = time.monotonic() + VOICE_LEVEL_HOLD_S
+        self._push_level(event.level)
+
+    def _on_transcript(self, event: VoiceTranscript) -> None:
+        """What was said after the wake word goes to the assistant exactly like typed text."""
+        if not self._box_open:
+            self.openCommandBox("")
+        self._submit(event.text, source="voice")
+
+    def _speaking_allowed(self) -> bool:
+        return self._speech is not None and self._settings.speak_replies and self._voice_on()
 
     def _on_camera(self, event: CameraStatus) -> None:
         if event.state is not self._camera:
@@ -501,6 +614,9 @@ class HudBridge(QObject):
             self._show_reply(ask_id, reply)
 
     def _show_reply(self, ask_id: str, reply: Reply) -> None:
+        if ask_id not in self._completed and reply.text and not reply.error and self._speaking_allowed():
+            self._spoken_asks.add(ask_id)
+            self._speech.stream(ask_id, reply.text, reply.done)  # type: ignore[union-attr]
         self.exchanges.upsert({
             "exchangeId": ask_id,
             "text": reply.text,
@@ -515,20 +631,26 @@ class HudBridge(QObject):
         self.repliesChanged.emit()
         if reply.done and ask_id not in self._completed:
             self._completed.add(ask_id)
-            self._reply_finished(reply)
+            self._reply_finished(reply, streamed=ask_id in self._spoken_asks)
+            self._spoken_asks.discard(ask_id)
 
-    def _reply_finished(self, reply: Reply) -> None:
+    def _reply_finished(self, reply: Reply, streamed: bool = False) -> None:
         if reply.intent == SHOW_PANEL_INTENT:
             # The engine names the panel in `panel`; older replies only put it in `outcome`.
             named = getattr(reply.final, "panel", None) if reply.final is not None else None
             panel = named if named in PANELS else panel_from_outcome(reply.outcome)
             if panel is not None:
                 self._bus.emit(InputEvent(kind=InputKind.SHOW_PANEL, source=InputSource.KEYBOARD, target=panel))
-        if reply.text and not reply.error:
+        if reply.text and not reply.error and not streamed:
             self.speak(reply.text)
 
     def speak(self, text: str) -> None:
-        """Text-to-speech hook: replies are spoken as well as shown. A no-op until voice (step 4)."""
+        """Speak a whole text (replies already spoken while streaming don't come here).
+
+        Only while voice is on and `speak_replies` is set; otherwise replies stay on screen.
+        """
+        if self._speaking_allowed():
+            self._speech.say(text)  # type: ignore[union-attr]
 
     def _on_usage_snapshot(self, event: UsageSnapshot) -> None:
         self._usage = usage_view(event.summary)
@@ -638,6 +760,11 @@ class HudBridge(QObject):
     @Slot(str, result=bool)
     def submit(self, text: str) -> bool:
         """Send a question; False (and the box keeps the text) when it can't be sent."""
+        return self._submit(text, source="typed")
+
+    def _submit(self, text: str, source: str) -> bool:
+        if self._speech is not None:
+            self._speech.stop()  # a new question interrupts the previous answer
         text = text.strip()
         if not text:
             return False
@@ -645,7 +772,7 @@ class HudBridge(QObject):
             self._box_error = SERVICE_OFFLINE
             self.commandBoxChanged.emit()
             return False
-        ask = AskRequested(text=text)
+        ask = AskRequested(text=text, source=source)
         self.exchanges.upsert({"exchangeId": ask.ask_id, "prompt": text, "text": "", "done": False,
                                "fallback": False, "error": "", "outcome": ""})
         self._waiting.add(ask.ask_id)
@@ -654,6 +781,14 @@ class HudBridge(QObject):
         self.repliesChanged.emit()
         self._bus.emit(ask)
         return True
+
+    @Slot()
+    def toggleSpeech(self) -> None:
+        self._settings.speak_replies = not self._settings.speak_replies
+        if not self._settings.speak_replies and self._speech is not None:
+            self._speech.stop()
+        self._store.save(self._settings)
+        self.settingsChanged.emit()
 
     @Slot()
     def toggleReplies(self) -> None:
@@ -691,12 +826,19 @@ class HudBridge(QObject):
 
     levels = Property(list, lambda self: list(self._levels), notify=levelsChanged)
     level = Property(float, lambda self: self._level, notify=levelsChanged)
-    micLive = Property(bool, lambda self: self._mic_live, notify=micLiveChanged)
+    #: MIC LIVE: the waveform reads the mic, or voice is recording what was said.
+    micLive = Property(bool, lambda self: self._mic_live or self._voice_state in (VoiceState.RECORDING,
+                                                                                  VoiceState.TRANSCRIBING),
+                       notify=micLiveChanged)
     camLive = Property(bool, lambda self: self._camera is CameraState.LIVE, notify=cameraChanged)
     cameraState = Property(str, lambda self: self._camera.value, notify=cameraChanged)
-    #: The orb ring turns to the danger colour while the microphone or the camera is live.
-    sensorLive = Property(bool, lambda self: self._mic_live or self._camera is CameraState.LIVE,
-                          notify=micLiveChanged)
+    #: The orb ring turns to the danger colour while the microphone (voice included) or the camera is live.
+    sensorLive = Property(bool, lambda self: self._mic_live or self._voice_state in MIC_OPEN
+                          or self._camera is CameraState.LIVE, notify=micLiveChanged)
+    voiceState = Property(str, lambda self: self._voice_state.value, notify=voiceChanged)
+    voiceLabel = Property(str, lambda self: VOICE_LABELS[self._voice_state], notify=voiceChanged)
+    #: Waiting for the wake word: the mic is open but only the wake-word model hears it.
+    voiceListening = Property(bool, lambda self: self._voice_state is VoiceState.LISTENING, notify=voiceChanged)
 
     alwaysOnTop = Property(bool, lambda self: self._settings.always_on_top, notify=settingsChanged)
     showFps = Property(bool, lambda self: self._settings.show_fps, notify=settingsChanged)
@@ -725,6 +867,7 @@ class HudBridge(QObject):
     commandSeed = Property(str, lambda self: self._box_seed, notify=commandBoxChanged)
     commandError = Property(str, lambda self: self._box_error, notify=commandBoxChanged)
     showReplies = Property(bool, lambda self: self._settings.show_replies, notify=settingsChanged)
+    speakReplies = Property(bool, lambda self: self._settings.speak_replies, notify=settingsChanged)
     replyActive = Property(bool, lambda self: bool(self._waiting), notify=repliesChanged)
     lastReply = Property(str, lambda self: self._last_reply, notify=repliesChanged)
     exchangeCount = Property(int, lambda self: self.exchanges.rowCount(), notify=repliesChanged)
