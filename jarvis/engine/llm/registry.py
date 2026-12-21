@@ -12,9 +12,10 @@ import json
 import logging
 import os
 import threading
+import time
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
-from typing import Any, Dict, List, Optional, Sequence, Type
+from typing import Any, Callable, Dict, List, Optional, Sequence, Type
 
 from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -223,7 +224,7 @@ def get_provider(name: str) -> LLMProvider:
         return instance
 
 
-def generate(provider_name: str, request: LLMRequest, fallback: Optional[str] = None) -> LLMResponse:
+def _generate(provider_name: str, request: LLMRequest, fallback: Optional[str] = None) -> LLMResponse:
     """
     Run `request` on the named provider. On LLMProviderError, retry once on the
     fallback provider (settings.LLM_FALLBACK_PROVIDER unless `fallback` is given;
@@ -260,7 +261,7 @@ def _fallback_provider(provider_name: str, fallback: Optional[str]) -> Optional[
     return get_provider(name)
 
 
-def chat(
+def _chat(
     provider_name: str,
     messages: Sequence[ModelMessage],
     request: LLMRequest,
@@ -325,3 +326,72 @@ def chat(
         logger.warning(f"LLM provider '{provider_name}' failed ({reason}); fell back to '{backup.config.name}'.")
         return ChatResult(response, backup.config.name, reason)
     return ChatResult(response, primary.config.name)
+
+
+# ── usage reporting ─────────────────────────────────────────────────────────
+
+@dataclass
+class UsageReport:
+    """One finished model call through the registry, for usage and cost tracking."""
+    provider: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: int
+    fallback_reason: Optional[str] = None
+
+
+_USAGE_LISTENERS: List[Callable[[UsageReport], None]] = []
+
+
+def add_usage_listener(listener: Callable[[UsageReport], None]) -> None:
+    """Call `listener` after every successful `generate()` and `chat()` (the service records usage)."""
+    with _LOCK:
+        if listener not in _USAGE_LISTENERS:
+            _USAGE_LISTENERS.append(listener)
+
+
+def remove_usage_listener(listener: Callable[[UsageReport], None]) -> None:
+    with _LOCK:
+        if listener in _USAGE_LISTENERS:
+            _USAGE_LISTENERS.remove(listener)
+
+
+def _report(report: UsageReport) -> None:
+    for listener in list(_USAGE_LISTENERS):
+        try:
+            listener(report)
+        except Exception:  # noqa: BLE001 - usage tracking must never fail a model call
+            logger.exception("LLM usage listener failed")
+
+
+def generate(provider_name: str, request: LLMRequest, fallback: Optional[str] = None) -> LLMResponse:
+    """
+    Run `request` on the named provider. On LLMProviderError, retry once on the
+    fallback provider (settings.LLM_FALLBACK_PROVIDER unless `fallback` is given;
+    empty string disables fallback) and mark the response with `fallback_reason`.
+    Usage listeners hear about the call.
+    """
+    started = time.perf_counter()
+    response = _generate(provider_name, request, fallback)
+    _report(UsageReport(response.provider, response.model or "", response.input_tokens or 0,
+                        response.output_tokens or 0, int((time.perf_counter() - started) * 1000),
+                        response.fallback_reason))
+    return response
+
+
+def chat(
+    provider_name: str,
+    messages: Sequence[ModelMessage],
+    request: LLMRequest,
+    tools: Sequence[ToolDefinition] = (),
+    fallback: Optional[str] = None,
+) -> ChatResult:
+    """One request with Pydantic AI messages and native tool definitions (see `_chat`); reports usage."""
+    started = time.perf_counter()
+    result = _chat(provider_name, messages, request, tools, fallback)
+    usage = result.response.usage
+    _report(UsageReport(result.provider, result.response.model_name or request.model or "",
+                        usage.input_tokens or 0, usage.output_tokens or 0,
+                        int((time.perf_counter() - started) * 1000), result.fallback_reason))
+    return result

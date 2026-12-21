@@ -294,6 +294,8 @@ class AssistantReply(Event):
     fallback: bool = False
     #: Final event only: set when the reply failed outright (the text then says so in one line).
     error: str | None = None
+    #: Final event only, intent "hud.show_panel": the panel id to open (one of PANELS, or "usage").
+    panel: str | None = None
 
 
 class UsageRecorded(Event):

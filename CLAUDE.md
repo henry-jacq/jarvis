@@ -22,6 +22,12 @@ The owner wants a single codebase: do not split parts of it into sub-projects wi
 - `uv run jarvis desktop`: the desktop HUD, a client of the engine service (starts it if needed). `--demo` uses offline mock data; `--benchmark 20` measures frame rate offline and exits; `--help` for the rest.
 - Tools declare an `effect` (`none`, `spend`, `message`, `irreversible`); anything but `none` always needs approval, flagged on-screen only, and only a ConfirmToken minted for the desktop's confirmation sheet can approve it (`jarvis/engine/policy/confirm.py`).
 - `uv run jarvis db init` / `jarvis db upgrade` / `jarvis db seed`: create the database / apply migrations / load demo data. After changing ORM models, generate a migration with `uv run jarvis db revision -m "..."` and review it; a test fails if models and migrations drift.
+- `uv run jarvis ask "..."`: ask the assistant (starts the service if needed); prints the reply as it streams, then the outcome. Settings (env or `jarvis.toml`):
+  - `ASSISTANT_PROVIDER` (gemini), `ASSISTANT_MODEL` (provider default; gemini-2.5-flash) and `ASSISTANT_FALLBACK_PROVIDER` (ollama).
+  - `ASSISTANT_MONTHLY_CAP_INR`: 1000 by default; 0 or empty turns it off.
+  - `LLM_PRICES_INR`: rupees per million tokens, by provider or `provider:model`.
+  - Persona text: `jarvis/config/persona/jarvis.toml` (override: `JARVIS_HOME/persona.toml`).
+  - Real-model intent suite: `uv run pytest -m live_llm`.
 - `uv run jarvis secrets set|list|import|delete`: API keys in the OS keyring. Read secrets with `jarvis.kernel.secrets.get_secret`, never from `Settings` or `os.environ`.
 - `uv run jarvis worker`, `uv run jarvis admin ...`.
 - User data lives in `JARVIS_HOME` (default `%LOCALAPPDATA%\Jarvis`): `jarvis.db` (SQLite, the default), `jarvis.toml`, `desktop.json`. MySQL is opt-in via `DATABASE_URL`.

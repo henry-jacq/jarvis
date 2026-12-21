@@ -124,6 +124,36 @@ Nothing is hard-coded, and the file is hot-reloaded.
 
 Steps 1 and 2 need nothing from you; step 3 onwards needs a working mic, and step 5 needs your Gemini key in the keyring (`jarvis secrets set GEMINI_API_KEY`).
 
+## Progress
+
+**Step 1 done 2026-12-21: the assistant core in the engine** (`jarvis/engine/assistant/`).
+
+What was built:
+- **Persona file** `jarvis/config/persona/jarvis.toml`: address "sir", the style rules, 26 one-line templates, and replies both shown and spoken. It is validated by `persona.py` and re-read when it changes. `JARVIS_HOME/persona.toml` overrides it key by key.
+- **Intents:** `Intent` with the 13 intents, plus per-intent entity models the router checks.
+- **Agent:** a Pydantic AI agent on the provider registry. Gemini (`gemini-2.5-flash` unless set) runs behind a `FallbackModel` with Ollama. The prompt holds the persona, global memory, the last 6 turns and the time in IST.
+- **Router:** facade calls only, one persona line per action, and an `EFFECTS` hook that refuses anything but `none`.
+  - Routines go from words to `cron:`/`interval:` expressions in IST, e.g. "every weekday at 9" becomes `cron:0 9 * * 1-5`.
+  - `memory.forget` uses the new `Jarvis.forget_memory`.
+- **Service:** `Jarvis.assistant_utterance` and `Jarvis.assistant_usage`.
+  - REST: `POST /api/v1/assistant/utterances` (202 with ids) and `GET /api/v1/assistant/usage`.
+  - Client: `JarvisClient.ask` and `JarvisClient.usage_summary`.
+  - CLI: `jarvis ask "..."`.
+- **Usage:** an `llm_usage` table (migration 0003) and `UsageRecorded` events.
+  - It records every assistant call, and every engine call through the registry while the service runs.
+  - Prices are in rupees per million tokens (`LLM_PRICES_INR`).
+  - The monthly cap `ASSISTANT_MONTHLY_CAP_INR` defaults to Rs 1,000 (the owner's choice); 0 or empty turns it off.
+- **Fallback:** a primary that errors, times out, has no key or is over the cap goes to the fallback with `fallback=True`. With neither provider answering, the reply is the offline line with `error` set.
+
+Design choices:
+- **Streaming:** real structured-output streaming (`run_stream` + `stream_output`).
+  - Each growth of `reply` in the partial `Intent` becomes a delta, sent only once `intent` is valid.
+  - Pydantic AI can't retry inside `run_stream`, so a failed validation is retried once with a plain `run`, then becomes `unknown`.
+- **Panel:** `hud.show_panel` puts the panel id in a new optional `AssistantReply.panel` field. `outcome` stays a persona line ("Jobs panel, sir.").
+- **Pydantic AI's banner and daily PyPI version check** are switched off in `jarvis.engine.llm`, because they would be a silent network call.
+
+Tests: 71 new (65 in `tests/engine/assistant/`, 6 in `tests/service/test_assistant_api.py`), plus 20 `live_llm` tests skipped by default. Full suite: 461 passed, 21 skipped.
+
 ## Needs from the owner
 
 - **Approval** of this plan and its dependencies:
@@ -134,8 +164,6 @@ Steps 1 and 2 need nothing from you; step 3 onwards needs a working mic, and ste
   - whether replies are spoken, shown or both by default;
   - a monthly Gemini spend cap;
   - whether the mic works.
-
-## Progress
 
 - **Step 2 (done 2026-12-21):**
   - **Command box:** Ctrl+Space opens it, or typing any letter without a shortcut while the panel is open. Enter sends, Esc closes, and NEW starts a new conversation.
@@ -148,3 +176,12 @@ Steps 1 and 2 need nothing from you; step 3 onwards needs a working mic, and ste
   - **Demo:** `--demo` streams a scripted reply labelled as demo text.
   - **Safety:** an approval arriving while the box is open closes it, so Enter can't approve by accident.
   - 420 tests pass; the HUD runs at about 127 fps.
+- **Joining steps 1 and 2 (2026-12-21):**
+  - **Panel switching:** the HUD now switches panels from the engine's `panel` field, falling back to reading the outcome text.
+  - **Mock provider fix:** the built-in `mock` provider now streams, and answers structured-output requests with the smallest valid object for the schema (text in string fields). Without this, the assistant could never answer from the mock. The unit tests missed it because they bring their own model.
+  - **End-to-end check:** on a scratch home with the mock provider, `jarvis ask` streams a reply from a real `jarvis serve`, and usage is recorded (one call, Rs 0, cap Rs 1,000).
+  - 495 tests pass (21 skipped: the 20 live-Gemini intent tests and the gesture fixture replay); the HUD runs at about 143 fps.
+- **Next:**
+  - **Steps 3 and 4 (voice):** wait for the owner to confirm the microphone works.
+  - **Step 5 (exit run):** needs `jarvis secrets set GEMINI_API_KEY`, then `uv run pytest -m live_llm` and the fallback test.
+- **Known issue found in step 1:** the scheduler's `calculate_next_run` ignores cron fields and the timezone. A routine like "every weekday at 9" is stored correctly (`cron:0 9 * * 1-5`, Asia/Kolkata) but fires every 24 hours from creation. This bug predates Phase 3; fix it before relying on routines (Phase 5 owns the job engine).

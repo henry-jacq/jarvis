@@ -9,9 +9,9 @@ defaults below. Secrets such as API keys are not settings: they come from
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, TomlConfigSettingsSource
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -62,6 +62,27 @@ class Settings(BaseSettings):
     LLM_PROVIDERS_FILE: Optional[str] = "llm_providers.json"
     LLM_PROVIDERS_JSON: Optional[str] = None
     
+    # Assistant (Phase 3): understands utterances and answers in the persona's voice.
+    # Primary provider and model (None = the provider's default model; for Gemini without
+    # DEFAULT_GEMINI_MODEL, gemini-2.5-flash), then the fallback provider ("" = none).
+    ASSISTANT_PROVIDER: str = "gemini"
+    ASSISTANT_MODEL: Optional[str] = None
+    ASSISTANT_FALLBACK_PROVIDER: str = "ollama"
+    # Monthly spend cap in rupees for the primary provider. At the cap the assistant uses the
+    # fallback and says so. 0, a negative number or an empty value turns the cap off.
+    ASSISTANT_MONTHLY_CAP_INR: Optional[float] = 1000.0
+
+    # LLM prices in rupees per million tokens, by provider name or "provider:model" (the more
+    # specific key wins). Usage records turn tokens into an estimated cost with this table.
+    # Gemini defaults are estimates for gemini-2.5-flash (USD 0.30 in / 2.50 out at ~Rs 87):
+    # check current prices and edit them in jarvis.toml ([LLM_PRICES_INR.gemini] input/output).
+    # Unlisted providers (ollama, mock) cost 0.
+    LLM_PRICES_INR: Dict[str, Dict[str, float]] = {
+        "gemini": {"input": 26.0, "output": 218.0},
+        "ollama": {"input": 0.0, "output": 0.0},
+        "mock": {"input": 0.0, "output": 0.0},
+    }
+
     # Server
     HOST: str = "127.0.0.1"  # localhost only; every client also needs the service token
     PORT: int = 8000
@@ -115,6 +136,16 @@ class Settings(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         toml = TomlConfigSettingsSource(settings_cls, toml_file=jarvis_home() / CONFIG_FILE)
         return init_settings, env_settings, dotenv_settings, toml
+
+    @field_validator("ASSISTANT_MONTHLY_CAP_INR", mode="before")
+    @classmethod
+    def _cap_off(cls, value: object) -> object:
+        """An empty value, 0 or a negative cap means no cap."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if float(value) <= 0:  # type: ignore[arg-type]
+            return None
+        return value
 
     @model_validator(mode="after")
     def _default_database(self) -> "Settings":

@@ -519,7 +519,9 @@ class HudBridge(QObject):
 
     def _reply_finished(self, reply: Reply) -> None:
         if reply.intent == SHOW_PANEL_INTENT:
-            panel = panel_from_outcome(reply.outcome)
+            # The engine names the panel in `panel`; older replies only put it in `outcome`.
+            named = getattr(reply.final, "panel", None) if reply.final is not None else None
+            panel = named if named in PANELS else panel_from_outcome(reply.outcome)
             if panel is not None:
                 self._bus.emit(InputEvent(kind=InputKind.SHOW_PANEL, source=InputSource.KEYBOARD, target=panel))
         if reply.text and not reply.error:

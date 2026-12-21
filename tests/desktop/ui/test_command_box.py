@@ -271,6 +271,18 @@ async def test_show_panel_reply_switches_the_panel(make_stack, pump) -> None:  #
     assert stack.hud.property("panel") == "jobs"
 
 
+async def test_show_panel_uses_the_engine_panel_field(make_stack, pump) -> None:  # noqa: ANN001
+    """The engine sends the panel id in `panel` and a persona line in `outcome`."""
+    from jarvis.kernel.events import AssistantReply
+
+    stack = engine_only(make_stack())
+    await ask_and_accept(stack, pump, "open usage")
+    await stack.bus.publish(AssistantReply(conversation_id="c1", reply_id="r1", seq=0, delta="Usage panel, sir.",
+                                           done=True, intent="hud.show_panel", outcome="Usage panel, sir.", panel="usage"))
+    await stack.bus.drain()
+    assert stack.hud.property("panel") == "usage"
+
+
 async def test_new_conversation_clears_the_list(make_stack, pump) -> None:  # noqa: ANN001
     stack = engine_only(make_stack())
     resets: list[NewConversation] = []

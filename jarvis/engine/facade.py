@@ -44,9 +44,11 @@ from jarvis.engine.models.tools import Tool
 from jarvis.engine.models.worker import WorkerProcess
 from jarvis.engine.models.workflows import ExecutionCheckpoint, Workflow, WorkflowVersion
 from jarvis.engine.policy.confirm import CONFIRM_TOKENS, ConfirmationRequired, check_pairing_proof
+from jarvis.engine.models.memory import AgentMemory, GlobalMemory, ProjectMemory
 from jarvis.engine.policy.effects import is_on_screen_only
 from jarvis.engine.projects.project_service import ProjectService
 from jarvis.engine.schemas.agent import AgentCreate, AgentVersionCreate
+from jarvis.engine.schemas.assistant import UsageSummary, UtteranceAccepted
 from jarvis.engine.schemas.conversation import ConversationCreate, MessageCreate, ProjectSuggestionResponse
 from jarvis.engine.schemas.job import JobCreate
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
@@ -353,6 +355,29 @@ class Jarvis:
             scopes=list(scopes), agent_id=agent_id, project_id=project_id, min_importance=min_importance
         )
 
+    def forget_memory(self, key: str, scope: str = "global", target_id: str | None = None) -> bool:
+        """Delete the memory stored under `key` in `scope` (agent and project scopes need
+        `target_id`); returns False when there was none."""
+        scope = (scope or "global").lower()
+        key = key.strip()
+        if scope == "global":
+            query = self.db.query(GlobalMemory).filter(GlobalMemory.key == key)
+        elif scope == "agent":
+            if not target_id:
+                raise ValueError("target_id (agent_id) required for agent-scoped memory.")
+            query = self.db.query(AgentMemory).filter(AgentMemory.agent_id == target_id, AgentMemory.key == key)
+        elif scope == "project":
+            if not target_id:
+                raise ValueError("target_id (project_id) required for project-scoped memory.")
+            query = self.db.query(ProjectMemory).filter(ProjectMemory.project_id == target_id, ProjectMemory.key == key)
+        else:
+            raise ValueError(f"Unknown memory scope '{scope}'. Supported scopes: global, agent, project.")
+        items = query.all()
+        for item in items:
+            self.db.delete(item)
+        self.db.commit()
+        return bool(items)
+
     def search_memory(self, query: str, scopes: list[str] | tuple[str, ...] = MEMORY_SCOPES) -> list[dict[str, Any]]:
         return MemoryManager(self.db).search_vector_stubs(query=query, scopes=list(scopes))
 
@@ -361,6 +386,22 @@ class Jarvis:
         manager = MemoryManager(self.db)
         updated = manager.apply_memory_decay(decay_factor=decay_factor)
         return updated, getattr(manager, "last_evicted_count", 0)
+
+    # ── assistant ───────────────────────────────────────────────────────────
+
+    def assistant_utterance(self, text: str, conversation_id: str | None = None,
+                            source: str = "typed") -> UtteranceAccepted:
+        """Take one utterance for the assistant. Returns at once; the reply streams as
+        AssistantReply events on the bus with the returned reply_id (see jarvis.engine.assistant)."""
+        from jarvis.engine.assistant.service import accept_utterance
+
+        return accept_utterance(self, text, conversation_id, source)
+
+    def assistant_usage(self) -> UsageSummary:
+        """LLM spend today and this month (IST), per provider, with the monthly cap."""
+        from jarvis.engine.assistant.usage import usage_summary
+
+        return usage_summary(self.db)
 
     # ── jobs and queue ──────────────────────────────────────────────────────
 
