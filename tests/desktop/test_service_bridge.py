@@ -3,28 +3,42 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QDesktopServices
 
-from jarvis.client import ServiceUnavailable
+from jarvis.client import ApiError, ServiceUnavailable
 from jarvis.desktop.assistant import AskFailed, AskRequested
 from jarvis.desktop.service_bridge import ServiceBridge
+from jarvis.desktop.ui.browser import open_https
 from jarvis.engine.schemas.assistant import UsageSummary, UtteranceAccepted
+from jarvis.engine.schemas.connector import (
+    ConnectorActionInfo,
+    ConnectorActionResponse,
+    ConnectorActivity,
+    ConnectorInfo,
+    ConnectorSignIn,
+)
 from jarvis.kernel.events import (
     ApprovalDecision,
     ApprovalRequested,
     ApprovalResolved,
     AssistantReply,
     ConfirmationShown,
+    ConnectorResult,
+    ConnectorState,
+    ConnectorStatus,
     InputEvent,
     InputKind,
     InputSource,
     JobState,
     JobUpdate,
     Notice,
+    ResultItem,
     ServiceState,
     ServiceStatus,
     UsageRecorded,
@@ -47,6 +61,18 @@ class FakeClient:
         self.fail_ask: Exception | None = None
         self.usage_calls = 0
         self.closed = False
+        self.infos: list[Any] = []
+        self.fail_connectors: Exception | None = None
+        self.sign_in_url = "https://accounts.google.com/o/oauth2/v2/auth?state=once"
+        self.connected: list[str] = []
+        self.activity: list[Any] = []
+        self.runs: list[tuple[str, dict, str]] = []
+        self.run_answer: Any = None
+        #: The stored "send memories" value; None = never saved (404).
+        self.stored: str | None = None
+        self.fail_get: Exception | None = None
+        self.fail_set: Exception | None = None
+        self.saved: list[Any] = []
 
     def pending_approvals(self) -> list[Any]:
         return list(self.approvals)
@@ -86,9 +112,51 @@ class FakeClient:
         return UsageSummary(month_calls=self.usage_calls, cap_inr=None)
 
 
-def approval(approval_id: str = "ap1", on_screen: bool = False, tool: str = "send_note") -> SimpleNamespace:
-    return SimpleNamespace(id=approval_id, execution_id="ex1", request_type="TOOL_EXECUTION", tool_name=tool,
-                           node_key=None, on_screen_only=on_screen, tool_args={"text": "hi"})
+    # --- connectors and settings (jarvis.client, Phase 4) ---
+
+    def connectors(self) -> list[Any]:
+        if self.fail_connectors:
+            raise self.fail_connectors
+        return list(self.infos)
+
+    def connect(self, connector_id: str) -> Any:
+        self.connected.append(connector_id)
+        return ConnectorSignIn(connector_id=connector_id, url=self.sign_in_url)
+
+    def disconnect(self, connector_id: str) -> Any:
+        info = next(i for i in self.infos if i.id == connector_id)
+        return info.model_copy(update={"state": "disconnected"})
+
+    def connector_activity(self, connector_id: str, limit: int = 20) -> list[Any]:
+        assert limit == 20
+        return list(self.activity)
+
+    def run_connector(self, name: str, args: dict[str, Any], source: str = "rest") -> Any:
+        self.runs.append((name, args, source))
+        if isinstance(self.run_answer, Exception):
+            raise self.run_answer
+        return self.run_answer
+
+    def get_setting(self, key: str) -> Any:
+        assert key == "assistant.send_memories"
+        if self.fail_get:
+            raise self.fail_get
+        if self.stored is None:
+            raise ApiError(404, "Setting not found")
+        return SimpleNamespace(key=key, value=self.stored)
+
+    def set_setting(self, payload: Any) -> Any:
+        if self.fail_set:
+            raise self.fail_set
+        self.saved.append(payload)
+        self.stored = payload.value
+        return SimpleNamespace(key=payload.key, value=payload.value)
+
+
+def approval(approval_id: str = "ap1", on_screen: bool = False, tool: str = "send_note", **fields) -> SimpleNamespace:  # noqa: ANN003
+    return SimpleNamespace(**{"id": approval_id, "execution_id": "ex1", "request_type": "TOOL_EXECUTION",
+                              "tool_name": tool, "node_key": None, "on_screen_only": on_screen,
+                              "tool_args": {"text": "hi"}, "preview": None, "expires_at": None, **fields})
 
 
 async def settle(pump, check, seconds: float = 2.0) -> None:  # noqa: ANN001
@@ -297,4 +365,185 @@ async def test_usage_loads_on_open_and_refreshes_debounced(live, pump) -> None: 
     await pump(0.2)
     assert live.client.usage_calls == 2
     assert live.hud.property("usage")["monthCalls"] == 2
+    await bridge.stop()
+
+
+# --- connectors ---------------------------------------------------------------------------------
+
+
+def connector(cid: str = "calendar", state: str = "disconnected", **fields) -> ConnectorInfo:  # noqa: ANN003
+    return ConnectorInfo(**{"id": cid, "name": cid.title(), "description": "Your events.", "tier": "api",
+                            "state": state, "detail": "Google", "needs_sign_in": True,
+                            "hosts": ["www.googleapis.com"], "opens": ["accounts.google.com"], "actions": [
+                                ConnectorActionInfo(name=f"{cid}_list", title="List", description="", effect="none",
+                                                    private=True, input_schema={})], **fields})
+
+
+@pytest.fixture
+def opened(monkeypatch) -> list[str]:  # noqa: ANN001
+    """Every address the browser was asked to open. Nothing really opens."""
+    urls: list[str] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: urls.append(url.toString()) or True)
+    return urls
+
+
+async def connected(live, pump) -> ServiceBridge:  # noqa: ANN001
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("serviceState") == "connected")
+    return bridge
+
+
+def noticed(live, text: str) -> bool:  # noqa: ANN001
+    return any(text in r["text"] for r in live.hud.notices.rows())
+
+
+async def test_seeds_connectors_with_their_details(live, pump) -> None:  # noqa: ANN001
+    live.client.infos = [connector(), connector("system", "connected", tier="local", needs_sign_in=False)]
+    bridge = await connected(live, pump)
+    rows = {r["connectorId"]: r for r in live.hud.connectors.rows()}
+    assert rows["calendar"]["needsSignIn"] is True and rows["system"]["connState"] == "connected"
+    live.client.activity = [ConnectorActivity(at=datetime.now(UTC), kind="action", summary="Listed events")]
+    live.hud.openConnector("calendar")
+    await settle(pump, lambda: len(live.hud.property("connectorDetail")["activity"]) == 1)
+    detail = live.hud.property("connectorDetail")
+    assert detail["hosts"] == ["www.googleapis.com"] and detail["opens"] == ["accounts.google.com"]
+    assert detail["activity"][0]["summary"] == "Listed events"
+
+    await live.client.stream.put(ConnectorStatus(connector_id="calendar", name="Calendar", tier="api",
+                                                 state=ConnectorState.CONNECTED, needs_sign_in=True))
+    await settle(pump, lambda: live.hud.property("connectorDetail")["connState"] == "connected")
+    assert live.hud.property("connectorDetail")["hosts"] == ["www.googleapis.com"]  # kept from the seed
+    await bridge.stop()
+
+
+async def test_a_service_without_connectors_still_connects(live, pump) -> None:  # noqa: ANN001
+    live.client.fail_connectors = ApiError(404, "Not Found")
+    live.client.approvals = [approval("ap1")]
+    bridge = await connected(live, pump)
+    assert live.hud.property("pendingApprovals") == 1 and live.hud.connectors.rows() == []
+    await bridge.stop()
+
+
+async def test_seeds_an_approval_with_its_preview_and_expiry(live, pump) -> None:  # noqa: ANN001
+    expires = (datetime.now(UTC) + timedelta(minutes=10)).replace(tzinfo=None)  # as SQLite gives it back
+    preview = {"title": "Send this email?", "fields": [{"label": "To", "value": "priya@example.com"}], "body": "Hi."}
+    live.client.approvals = [approval("ap1", on_screen=True, tool="email_send", preview=preview, expires_at=expires)]
+    bridge = await connected(live, pump)
+    shown = live.hud.property("approval")
+    assert shown["title"] == "Send this email?" and shown["body"] == "Hi."
+    assert shown["fields"] == [{"label": "To", "value": "priya@example.com"}]
+    assert shown["expires"].endswith(" IST") and live.hud.property("sheetExpired") is False
+    await bridge.stop()
+
+
+async def test_results_are_accepted_from_the_stream(live, pump) -> None:  # noqa: ANN001
+    bridge = await connected(live, pump)
+    await live.client.stream.put(ConnectorResult(connector_id="calendar", action="calendar_list", title="Today",
+                                                 items=[ResultItem(title="Dentist")], private=True))
+    await settle(pump, lambda: live.hud.property("resultVisible") is True)
+    assert live.hud.property("result")["rows"][0]["title"] == "Dentist"
+    await bridge.stop()
+
+
+async def test_connect_opens_the_sign_in_page(live, pump, opened) -> None:  # noqa: ANN001
+    live.client.infos = [connector()]
+    bridge = await connected(live, pump)
+    live.hud.openConnector("calendar")
+    live.hud.toggleConnection()
+    assert live.hud.property("connectorDetail")["busy"] is True
+    await settle(pump, lambda: live.hud.property("connectorDetail")["busy"] is False)
+    assert live.client.connected == ["calendar"] and opened == [live.client.sign_in_url]
+    assert noticed(live, "Finish signing in") and not noticed(live, "state=once")  # the address isn't shown
+    await bridge.stop()
+
+
+@pytest.mark.parametrize("url", ["http://accounts.google.com/auth", "file:///C:/Windows/System32/calc.exe",
+                                 "javascript:alert(1)", "ms-settings:", "https://", "",
+                                 "https://accounts.google.com@evil.example/x"])
+async def test_connect_refuses_anything_but_https(live, pump, opened, url: str) -> None:  # noqa: ANN001
+    live.client.infos, live.client.sign_in_url = [connector()], url
+    bridge = await connected(live, pump)
+    live.hud.openConnector("calendar")
+    live.hud.toggleConnection()
+    await settle(pump, lambda: live.hud.property("connectorDetail")["busy"] is False)
+    assert opened == [] and noticed(live, "Couldn't open the sign-in page")
+    assert open_https(url) is False
+    await bridge.stop()
+
+
+async def test_disconnect_shows_the_new_state(live, pump) -> None:  # noqa: ANN001
+    live.client.infos = [connector(state="connected")]
+    bridge = await connected(live, pump)
+    live.hud.openConnector("calendar")
+    live.hud.toggleConnection()
+    await settle(pump, lambda: live.hud.property("connectorDetail")["connState"] == "disconnected")
+    await settle(pump, lambda: noticed(live, "Calendar disconnected."))
+    assert live.hud.property("connectorDetail")["busy"] is False
+    await bridge.stop()
+
+
+async def test_actions_run_from_the_panel(live, pump) -> None:  # noqa: ANN001
+    live.client.infos = [connector()]
+    bridge = await connected(live, pump)
+    toasts: list[str] = []
+    live.hud.noticeShown.connect(lambda text, _level: toasts.append(text))
+    live.hud.openConnector("calendar")
+
+    def answer(status: str, **fields) -> ConnectorActionResponse:  # noqa: ANN003
+        return ConnectorActionResponse(status=status, connector_id="calendar", action="calendar_list", **fields)
+
+    live.client.run_answer = answer("done", text="Dentist at 3, sir.", private=True)
+    live.hud.runAction("calendar_list")
+    await settle(pump, lambda: toasts == ["Dentist at 3, sir."])
+    assert live.client.runs == [("calendar_list", {}, "desktop")]
+    assert not noticed(live, "Dentist")  # private: shown once, listed nowhere
+
+    live.client.run_answer = answer("waiting", approval_id="ap1")
+    live.hud.runAction("calendar_list")
+    await settle(pump, lambda: len(live.client.runs) == 2)
+    live.client.run_answer = answer("failed", error="Not signed in.")
+    live.hud.runAction("calendar_list")
+    await settle(pump, lambda: noticed(live, "Not signed in."))
+    assert toasts == ["Dentist at 3, sir.", "Not signed in."]  # waiting says nothing: the sheet opens
+    await bridge.stop()
+
+
+# --- the "send memories" switch ---------------------------------------------------------------
+
+
+async def test_the_memory_switch_reads_and_saves_the_engine_setting(live, pump) -> None:  # noqa: ANN001
+    bridge = await connected(live, pump)
+    await settle(pump, lambda: live.hud.property("memoriesLabel") == "On")  # never saved: 404 means on
+    live.hud.toggleMemories()
+    await settle(pump, lambda: live.hud.property("memoriesLabel") == "Off")
+    saved = live.client.saved[0]
+    assert (saved.key, saved.value, saved.category, saved.data_type) == (
+        "assistant.send_memories", "false", "assistant", "boolean")
+    live.client.stored = "TRUE"  # changed elsewhere: opening Settings reads it again
+    live.hud.showPanel("settings")
+    await settle(pump, lambda: live.hud.property("memoriesLabel") == "On")
+    await bridge.stop()
+
+
+async def test_a_failed_save_reverts_with_a_notice(live, pump) -> None:  # noqa: ANN001
+    live.client.stored = "true"
+    live.client.fail_set = ApiError(500, "disk full")
+    bridge = await connected(live, pump)
+    await settle(pump, lambda: live.hud.property("memoriesLabel") == "On")
+    live.hud.toggleMemories()
+    assert live.hud.property("memoriesLabel") == "Saving…"
+    await settle(pump, lambda: noticed(live, "Setting not saved: disk full"))
+    await settle(pump, lambda: live.hud.property("memoriesLabel") == "On")
+    assert live.hud.property("memoriesReady") is True
+    await bridge.stop()
+
+
+async def test_an_unreadable_setting_is_never_guessed(live, pump) -> None:  # noqa: ANN001
+    live.client.fail_get = ApiError(500, "boom")
+    bridge = await connected(live, pump)
+    await pump(0.1)
+    assert live.hud.property("memoriesLabel") == "Unavailable" and live.hud.property("memoriesReady") is False
+    live.hud.toggleMemories()
+    await pump(0.05)
+    assert live.client.saved == []
     await bridge.stop()

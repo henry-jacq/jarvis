@@ -12,6 +12,10 @@ It also carries the command box: an `AskRequested` becomes `client.ask(...)` wit
 session's conversation id, and the reply streams back as `AssistantReply` events. The Usage
 panel's summary is fetched when the panel opens and again (debounced) after `UsageRecorded`.
 
+Connectors work the same way: the panel's requests (sign in, disconnect, recent activity, start
+an action) and the "send memories" switch are local events answered here over REST. A sign-in
+page is opened in the browser only if it is HTTPS.
+
 Every HTTP call runs in a worker thread (`asyncio.to_thread`), never on the GUI thread.
 Only engine-domain events are accepted from the network: input, UI and decision events
 are local, so the service can never drive the HUD or approve anything by itself.
@@ -36,6 +40,22 @@ from jarvis.desktop.assistant import (
     UsageSnapshot,
     plain,
 )
+from jarvis.desktop.connectors import (
+    SEND_MEMORIES,
+    ActivityLoaded,
+    ActivityRequested,
+    ConnectorDetails,
+    ConnectorSettled,
+    ConnectRequested,
+    DisconnectRequested,
+    MemorySwitchChange,
+    MemorySwitchRequested,
+    MemorySwitchState,
+    PrivateNotice,
+    RunActionRequested,
+    aware,
+    switch_is_on,
+)
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.events import (
     ApprovalDecision,
@@ -44,6 +64,8 @@ from jarvis.kernel.events import (
     ApprovalResolved,
     AssistantReply,
     ConfirmationShown,
+    ConnectorResult,
+    ConnectorState,
     ConnectorStatus,
     Event,
     ExecutionUpdated,
@@ -66,6 +88,7 @@ ACCEPTED: tuple[type[Event], ...] = (
     JobUpdate,
     Notice,
     ConnectorStatus,
+    ConnectorResult,
     ApprovalRequested,
     ApprovalResolved,
     ExecutionUpdated,
@@ -78,6 +101,8 @@ ACCEPTED: tuple[type[Event], ...] = (
 USAGE_DEBOUNCE_SECONDS = 1.0
 #: Jobs shown on connect (newest first).
 SEED_JOBS = 20
+#: Lines of recent activity in a connector's detail view.
+ACTIVITY_LIMIT = 20
 #: A minted ConfirmToken is used only while comfortably inside its two-minute life.
 TOKEN_REUSE_SECONDS = 90.0
 RETRY_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
@@ -96,6 +121,13 @@ class DesktopApi(Protocol):
     def events(self, after: str | None = None, *, reconnect: bool = True) -> Any: ...
     def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> Any: ...
     def usage_summary(self) -> Any: ...
+    def connectors(self) -> list[Any]: ...
+    def connect(self, connector_id: str) -> Any: ...
+    def disconnect(self, connector_id: str) -> Any: ...
+    def connector_activity(self, connector_id: str, limit: int = 20) -> list[Any]: ...
+    def run_connector(self, name: str, args: dict[str, Any], source: str = "rest") -> Any: ...
+    def get_setting(self, key: str) -> Any: ...
+    def set_setting(self, payload: Any) -> Any: ...
     def close(self) -> None: ...
 
 
@@ -111,6 +143,31 @@ def _default_ensure() -> str:
     return ensure_service()
 
 
+def _default_open_url(url: str) -> bool:
+    from jarvis.desktop.ui.browser import open_https
+
+    return open_https(url)
+
+
+def _approval_event(approval: Any) -> ApprovalRequested:
+    """A pending approval row as the event that announced it, preview included."""
+    preview = getattr(approval, "preview", None) or {}
+    expires_at = getattr(approval, "expires_at", None)
+    return ApprovalRequested(
+        approval_id=approval.id,
+        execution_id=approval.execution_id,
+        request_type=approval.request_type,
+        tool_name=approval.tool_name,
+        node_key=approval.node_key,
+        on_screen_only=bool(getattr(approval, "on_screen_only", False)),
+        summary=summarize_args(approval.tool_args),
+        title=preview.get("title") or "",
+        fields=preview.get("fields") or [],
+        body=preview.get("body") or "",
+        expires_at=aware(expires_at) if expires_at else None,
+    )
+
+
 def _detail(exc: BaseException) -> str:
     detail = getattr(exc, "detail", None)
     return str(detail or exc) or type(exc).__name__
@@ -124,6 +181,7 @@ class ServiceBridge:
         ensure: Callable[[], str] = _default_ensure,
         retry: tuple[float, ...] = RETRY_SECONDS,
         usage_debounce: float = USAGE_DEBOUNCE_SECONDS,
+        open_url: Callable[[str], bool] = _default_open_url,
     ) -> None:
         self._bus = bus
         self._client_factory = client_factory
@@ -141,6 +199,9 @@ class ServiceBridge:
         self._usage_debounce = usage_debounce
         self._usage_task: asyncio.Task[None] | None = None
         self._usage_open = False
+        self._open_url = open_url
+        #: Reads and writes of the memory switch take turns, so an old read can't undo a new save.
+        self._switch_lock = asyncio.Lock()
         bus.subscribe(ApprovalDecision, self._on_decision)
         bus.subscribe(ConfirmationShown, self._on_confirmation_shown)
         bus.subscribe(AskRequested, self._on_ask)
@@ -148,6 +209,12 @@ class ServiceBridge:
         bus.subscribe(UsageRequested, lambda _e: self._spawn(self._load_usage()))
         bus.subscribe(UiStateChanged, self._on_ui_state)
         bus.subscribe(UsageRecorded, self._on_usage_recorded)
+        bus.subscribe(ConnectRequested, lambda e: self._spawn(self._connect(e.connector_id)))
+        bus.subscribe(DisconnectRequested, lambda e: self._spawn(self._disconnect(e.connector_id)))
+        bus.subscribe(ActivityRequested, lambda e: self._spawn(self._load_activity(e.connector_id)))
+        bus.subscribe(RunActionRequested, lambda e: self._spawn(self._run_action(e)))
+        bus.subscribe(MemorySwitchRequested, lambda _e: self._spawn(self._load_switch()))
+        bus.subscribe(MemorySwitchChange, lambda e: self._spawn(self._save_switch(e.on)))
 
     @property
     def state(self) -> ServiceState | None:
@@ -194,6 +261,7 @@ class ServiceBridge:
                 self._status(ServiceState.CONNECTED)
                 if self._usage_open:
                     self._spawn(self._load_usage())
+                self._spawn(self._load_switch())
                 attempt = 0
                 await self._follow()
                 # The stream ended without an error (the service is shutting down): reconnect.
@@ -210,7 +278,7 @@ class ServiceBridge:
             await asyncio.sleep(delay)
 
     async def _seed(self) -> None:
-        """Current pending approvals and recent jobs, so the HUD is right before any event arrives."""
+        """Pending approvals, recent jobs and connectors, so the HUD is right before any event arrives."""
         from jarvis.engine.domain_events import job_update
 
         client = self._client
@@ -220,15 +288,14 @@ class ServiceBridge:
         for job in list(jobs)[:SEED_JOBS]:
             self._bus.emit(job_update(job))
         for approval in approvals:
-            self._bus.emit(ApprovalRequested(
-                approval_id=approval.id,
-                execution_id=approval.execution_id,
-                request_type=approval.request_type,
-                tool_name=approval.tool_name,
-                node_key=approval.node_key,
-                on_screen_only=bool(getattr(approval, "on_screen_only", False)),
-                summary=summarize_args(approval.tool_args),
-            ))
+            self._bus.emit(_approval_event(approval))
+        try:
+            connectors = await asyncio.to_thread(client.connectors)
+        except Exception as exc:  # noqa: BLE001  (approvals and jobs still work without them)
+            log.warning("Connectors unavailable: %s", _detail(exc))
+            return
+        for connector in connectors:
+            self._show_connector(connector)
 
     async def _follow(self) -> None:
         client = self._client
@@ -346,6 +413,123 @@ class ServiceBridge:
             log.info("Usage summary unavailable: %s", _detail(exc))
             return
         self._bus.emit(UsageSnapshot(summary=summary))
+
+    # --- connectors ----------------------------------------------------------------------
+
+    def _show_connector(self, connector: Any) -> None:
+        info = plain(connector)
+        self._bus.emit(ConnectorDetails(connector_id=info["id"], info=info))
+        self._bus.emit(ConnectorStatus(
+            connector_id=info["id"], name=info["name"], tier=info["tier"], state=ConnectorState(info["state"]),
+            detail=info.get("detail") or "", needs_sign_in=bool(info.get("needs_sign_in")),
+        ))
+
+    async def _connect(self, connector_id: str) -> None:
+        """Fetch the sign-in page and open it; a ConnectorStatus event follows once it completes."""
+        try:
+            if (client := self._online("nothing was connected")) is None:
+                return
+            page = plain(await asyncio.to_thread(client.connect, connector_id))
+            if self._open_url(str(page.get("url") or "")):
+                self._say("Finish signing in in your browser.")
+            else:
+                self._say("Couldn't open the sign-in page: it isn't a secure address, or no browser opened.",
+                          NoticeLevel.ERROR)
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"Couldn't start the sign-in: {_detail(exc)}", NoticeLevel.WARNING)
+        finally:
+            self._bus.emit(ConnectorSettled(connector_id=connector_id))
+
+    async def _disconnect(self, connector_id: str) -> None:
+        try:
+            if (client := self._online("nothing was disconnected")) is None:
+                return
+            info = plain(await asyncio.to_thread(client.disconnect, connector_id))
+            self._show_connector(info)
+            self._say(f"{info['name']} disconnected.", NoticeLevel.SUCCESS)
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"Couldn't disconnect: {_detail(exc)}", NoticeLevel.ERROR)
+        finally:
+            self._bus.emit(ConnectorSettled(connector_id=connector_id))
+
+    async def _load_activity(self, connector_id: str) -> None:
+        client = self._client
+        if client is None or self._state is not ServiceState.CONNECTED:
+            self._bus.emit(ActivityLoaded(connector_id=connector_id, error=SERVICE_OFFLINE))
+            return
+        try:
+            rows = await asyncio.to_thread(client.connector_activity, connector_id, ACTIVITY_LIMIT)
+        except Exception as exc:  # noqa: BLE001
+            self._bus.emit(ActivityLoaded(connector_id=connector_id, error=_detail(exc)))
+            return
+        self._bus.emit(ActivityLoaded(connector_id=connector_id, rows=[plain(row) for row in rows]))
+
+    async def _run_action(self, event: RunActionRequested) -> None:
+        """Start an action from the panel. Its result card and any confirmation arrive as events."""
+        client = self._online("nothing was done")
+        if client is None:
+            return
+        try:
+            done = plain(await asyncio.to_thread(client.run_connector, event.name, event.args, "desktop"))
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"That didn't work: {_detail(exc)}", NoticeLevel.ERROR)
+            return
+        if done["status"] == "waiting":
+            return  # the confirmation sheet takes it from here
+        ok = done["status"] == "done"
+        text = done.get("text") or ("" if ok else done.get("error") or "That didn't work.")
+        if not text:
+            return
+        if done.get("private"):
+            self._bus.emit(PrivateNotice(text=text, ok=ok))
+        else:
+            self._say(text, NoticeLevel.SUCCESS if ok else NoticeLevel.ERROR)
+
+    # --- the "send memories" switch --------------------------------------------------------
+
+    async def _read_switch(self, client: DesktopApi) -> bool | None:
+        try:
+            row = await asyncio.to_thread(client.get_setting, SEND_MEMORIES)
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "status_code", None) == 404:
+                return True  # never saved: the engine's default
+            log.info("Setting unavailable: %s", _detail(exc))
+            return None
+        return switch_is_on(row.value)
+
+    async def _load_switch(self) -> None:
+        client = self._client
+        if client is None or self._state is not ServiceState.CONNECTED:
+            return
+        async with self._switch_lock:
+            self._bus.emit(MemorySwitchState(on=await self._read_switch(client)))
+
+    async def _save_switch(self, on: bool) -> None:
+        from jarvis.engine.schemas.setting import AppSettingCreate
+
+        client = self._online("the setting is unchanged")
+        if client is None:
+            self._bus.emit(MemorySwitchState(on=None))
+            return
+        async with self._switch_lock:
+            try:
+                row = await asyncio.to_thread(client.set_setting, AppSettingCreate(
+                    key=SEND_MEMORIES, value="true" if on else "false", category="assistant", data_type="boolean",
+                    description="Send saved memories to the cloud model with each question.",
+                ))
+                saved: bool | None = switch_is_on(row.value)
+            except Exception as exc:  # noqa: BLE001
+                self._say(f"Setting not saved: {_detail(exc)}", NoticeLevel.ERROR)
+                # A timed-out save may have gone through, so show what the engine holds now.
+                saved = await self._read_switch(client)
+            self._bus.emit(MemorySwitchState(on=saved))
+
+    def _online(self, otherwise: str) -> DesktopApi | None:
+        """The client, or None after saying that the engine is offline."""
+        if self._client is not None and self._state is ServiceState.CONNECTED:
+            return self._client
+        self._say(f"Engine offline; {otherwise}.", NoticeLevel.WARNING)
+        return None
 
     def _say(self, text: str, level: NoticeLevel = NoticeLevel.INFO) -> None:
         self._bus.emit(Notice(text=text, level=level))

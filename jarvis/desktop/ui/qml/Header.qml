@@ -90,8 +90,9 @@ Item {
         }
     }
 
+    // What needs attention, on its own line so it never covers the tabs.
     Row {
-        anchors { right: parent.right; rightMargin: Theme.size.spacing * 1.5; verticalCenter: parent.verticalCenter }
+        anchors { right: parent.right; rightMargin: Theme.size.spacing * 1.5; bottom: parent.bottom; bottomMargin: 1 }
         spacing: Theme.size.spacing * 0.5
 
         Chip { objectName: "listeningChip"; visible: Hud.voiceListening && !Hud.micLive; text: qsTr("LISTENING"); tone: "accent" }
@@ -104,6 +105,12 @@ Item {
             tone: "warning"
             onClicked: Hud.showApprovals()
         }
+    }
+
+    Row {
+        anchors { right: parent.right; rightMargin: Theme.size.spacing * 1.5; verticalCenter: parent.verticalCenter }
+        spacing: Theme.size.spacing * 0.5
+
         Chip {
             objectName: "serviceChip"
             text: Hud.serviceLabel

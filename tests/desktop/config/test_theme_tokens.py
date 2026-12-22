@@ -77,3 +77,18 @@ def test_broken_toml_and_missing_files(tmp_path: Path) -> None:
 def test_tokens_are_plain_data() -> None:
     tokens = load_theme(theme_path(DEFAULT_THEME)).tokens()
     assert Theme.model_validate(tokens).tokens() == tokens
+
+
+def _luminance(colour: str) -> float:
+    def linear(v: float) -> float:
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (linear(int(colour[i:i + 2], 16) / 255) for i in (1, 3, 5))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+@pytest.mark.parametrize("theme_id", available_themes(THEMES_DIR))
+def test_qr_codes_are_dark_on_light_in_every_theme(theme_id: str) -> None:
+    color = load_theme(theme_path(theme_id)).color
+    dark, light = _luminance(color.qr_dark), _luminance(color.qr_light)
+    assert (light + 0.05) / (dark + 0.05) >= 12  # phones want strong contrast, and not inverted
