@@ -44,6 +44,13 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--conversation", help="continue this conversation id")
     ask.add_argument("--timeout", type=float, default=120.0, help="seconds to wait for the reply (default 120)")
 
+    connectors = sub.add_parser("connectors", help="list connectors, or run one action")
+    con_sub = connectors.add_subparsers(dest="connectors_command", metavar="<action>")
+    con_sub.add_parser("list", help="show each connector, its state and its actions (the default)")
+    con_run = con_sub.add_parser("run", help="run an action; anything with an effect waits for the desktop")
+    con_run.add_argument("name", help="the action, for example system_volume")
+    con_run.add_argument("args", nargs="*", metavar="key=value", help="its arguments")
+
     sub.add_parser("desktop", help="open the Jarvis desktop HUD (run `jarvis desktop --help` for options)")
     sub.add_parser("mcp", help="run the MCP server for Claude Desktop over stdio")
     sub.add_parser("worker", help="run an extra background worker (run `jarvis worker --help` for options)")
@@ -106,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ask":
         return _ask(args)
 
+    if args.command == "connectors":
+        return _connectors(args)
+
     if args.command == "mcp":
         from jarvis.mcp.server import main as mcp_main
 
@@ -167,6 +177,42 @@ def _status() -> int:
     print(f"  jobs {status['total_jobs']} ({status['pending_jobs']} pending), approvals waiting {status['pending_approvals']}")
     print(f"  schedules active {status['active_schedules']}, worker processes {workers.get('active_count', 0)}")
     return 0
+
+
+def _connectors(args: argparse.Namespace, client=None) -> int:
+    """List connectors, or run one action (`client` is for tests)."""
+    from jarvis.client import ApiError, JarvisClient, ServiceUnavailable, ensure_service
+
+    pairs = [item.partition("=") for item in getattr(args, "args", [])]
+    if bad := [key for key, equals, _ in pairs if not (key and equals)]:
+        print(f"jarvis connectors: write arguments as key=value, not {bad[0]!r}", file=sys.stderr)
+        return 2
+    own = client is None
+    try:
+        if own:
+            ensure_service()
+            client = JarvisClient()
+        if args.connectors_command != "run":
+            for connector in client.connectors():
+                detail = f": {connector.detail}" if connector.detail else ""
+                print(f"{connector.name} [{connector.state}]{detail}")
+                for action in connector.actions:
+                    note = " (confirmed on the desktop)" if action.effect != "none" else ""
+                    print(f"  {action.name}{note}: {action.description}")
+            return 0
+        done = client.run_connector(args.name, {key: value for key, _, value in pairs}, source="cli")
+        print(done.text)
+        for item in done.items:
+            print("  " + "  ".join(part for part in (item.title, item.subtitle) if part))
+        if done.link:
+            print(f"  {done.link}")
+        return 1 if done.status == "failed" else 0
+    except (ServiceUnavailable, ApiError) as exc:
+        print(f"jarvis connectors: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if own and client is not None:
+            client.close()
 
 
 def _ask(args: argparse.Namespace, client=None, events=None) -> int:

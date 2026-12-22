@@ -4,7 +4,7 @@ import logging
 import pytest
 
 from jarvis.kernel.bus import EventBus
-from jarvis.kernel.events import AudioLevel, Event, InputEvent, InputKind, InputSource, Notice
+from jarvis.kernel.events import AssistantReply, AudioLevel, Event, InputEvent, InputKind, InputSource, Notice
 
 
 def wake() -> InputEvent:
@@ -83,6 +83,20 @@ async def test_history_is_bounded_and_skips_high_rate_events() -> None:
     await bus.publish(AudioLevel(level=0.5))
 
     assert [e.text for e in bus.history] == ["2", "3", "4"]  # type: ignore[attr-defined]
+
+
+async def test_private_events_are_delivered_but_not_kept() -> None:
+    bus = EventBus()
+    seen: list[Event] = []
+    bus.subscribe(Event, seen.append)
+    private = AssistantReply(conversation_id="c1", reply_id="r1", done=True, outcome="Lunch at one.", private=True)
+    public = Notice(text="hello")
+
+    await bus.publish(private)
+    await bus.publish(public)
+
+    assert seen == [private, public]
+    assert bus.history == [public]
 
 
 async def test_emit_from_sync_code_delivers_in_order() -> None:

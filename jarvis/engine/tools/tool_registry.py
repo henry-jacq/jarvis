@@ -6,8 +6,17 @@ from jarvis.engine.models.tools import Tool
 from jarvis.engine.models.agents import AgentVersion
 from jarvis.engine.models.projects import Project
 from jarvis.engine.models.security import AuditEvent
+from jarvis.engine.connectors.registry import agent_tool, find_tool
 from jarvis.engine.policy.permission_engine import PermissionEngine
 from jarvis.engine.tools.builtin import BUILTIN_TOOL_MAP
+
+
+def agent_tool_spec(name: str) -> Optional[Dict[str, Any]]:
+    """What a model is told about a tool: a builtin, or a connector action agents may use."""
+    if name in BUILTIN_TOOL_MAP:
+        return BUILTIN_TOOL_MAP[name]
+    tool = agent_tool(name)
+    return {"description": tool.action.description, "input_schema": tool.input_schema()} if tool else None
 
 
 class ToolSandboxError(ValueError):
@@ -125,6 +134,8 @@ class ToolRegistry:
     # ── execution ──────────────────────────────────────────────────────────
 
     def _run(self, tool_name: str, tool_args: Dict[str, Any], project_id: Optional[str], decision: str) -> Dict[str, Any]:
+        if find_tool(tool_name) is not None:
+            return self._run_connector(tool_name, tool_args, decision)
         if tool_name not in BUILTIN_TOOL_MAP:
             return {"status": "error", "decision": decision, "tool_name": tool_name,
                     "error": f"Tool '{tool_name}' runtime implementation not found."}
@@ -137,6 +148,21 @@ class ToolRegistry:
             return {"status": "success", "decision": decision, "result": result, "tool_name": tool_name}
         except Exception as e:
             return {"status": "error", "decision": decision, "error": str(e), "tool_name": tool_name}
+
+    def _run_connector(self, tool_name: str, tool_args: Dict[str, Any], decision: str) -> Dict[str, Any]:
+        """A connector action for an agent or a workflow, through the same path as everyone else's."""
+        tool = agent_tool(tool_name)
+        if tool is None:
+            return {"status": "error", "decision": decision, "tool_name": tool_name,
+                    "error": f"'{tool_name}' is for the user to ask Jarvis directly."}
+        from jarvis.engine import domain_events
+        from jarvis.engine.connectors.service import ConnectorService
+
+        response = ConnectorService(self.db, domain_events.bus).run(tool, tool_args or {}, source="agent")
+        if response.status != "done":
+            return {"status": "error", "decision": decision, "tool_name": tool_name, "error": response.text}
+        result = {"text": response.text, "items": [item.model_dump(mode="json") for item in response.items]}
+        return {"status": "success", "decision": decision, "result": result, "tool_name": tool_name}
 
     def execute_tool(
         self,

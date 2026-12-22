@@ -11,7 +11,7 @@ from jarvis.mcp.server import ServiceConnection
 
 def test_tools_are_defined_once_with_handlers() -> None:
     names = [tool["name"] for tool in server.TOOLS_DEFINITIONS]
-    assert len(names) == 38
+    assert len(names) == 40
     assert len(set(names)) == len(names)
     assert all(name.startswith("jarvis_") for name in names)
     assert names == list(tools.TOOLS)

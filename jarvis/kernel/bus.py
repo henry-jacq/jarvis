@@ -60,7 +60,7 @@ class EventBus:
         return sorted(found, key=lambda s: s.order)
 
     async def publish(self, event: Event) -> None:
-        if type(event).record:
+        if event.replayable:
             self._history.append(event)
         for sub in self._matching(type(event)):
             try:

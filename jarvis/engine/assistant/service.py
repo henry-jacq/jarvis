@@ -25,6 +25,7 @@ from jarvis.engine.assistant.agent import HISTORY_TURNS, AssistantAgent, Underst
 from jarvis.engine.assistant.persona import get_persona
 from jarvis.engine.assistant.router import RouteResult, Router
 from jarvis.engine.assistant.usage import cap_reached, record_usage
+from jarvis.engine.memory.sharing import memories_may_be_sent
 from jarvis.engine.schemas.assistant import UtteranceAccepted, UtteranceRequest
 from jarvis.engine.schemas.conversation import ConversationCreate, MessageCreate
 from jarvis.kernel.bus import EventBus
@@ -115,7 +116,9 @@ def run_turn(session_factory: Callable[[], Session], bus: EventBus, conversation
         persona = get_persona()
         turns = [(m.role, m.content) for m in jarvis.conversation_messages(conversation_id, limit=1000)]
         history = build_history(turns[:-1][-HISTORY_TURNS:])  # the last turn is this utterance
-        memory = jarvis.memory_context(scopes=("global",), min_importance=settings.MEMORY_MIN_IMPORTANCE)
+        memory = {}
+        if memories_may_be_sent(db):
+            memory = jarvis.memory_context(scopes=("global",), min_importance=settings.MEMORY_MIN_IMPORTANCE)
         capped = cap_reached(db)
         understanding = (agent or _agent_factory()).understand(
             text, system_prompt=build_system_prompt(persona, memory), history=history,
@@ -148,7 +151,7 @@ def run_turn(session_factory: Callable[[], Session], bus: EventBus, conversation
             conversation_id=conversation_id,
         )
         final = emit(done=True, intent=understanding.intent.intent, outcome=outcome,
-                     fallback=understanding.fallback, panel=route.panel,
+                     fallback=understanding.fallback, panel=route.panel, private=route.private,
                      error=route.error[:ERROR_CHARS] if route.error else None)
         _store(jarvis, conversation_id, reply_id, "".join(shown), understanding, route, final)
         return final
@@ -169,16 +172,21 @@ def run_turn(session_factory: Callable[[], Session], bus: EventBus, conversation
 
 def _store(jarvis, conversation_id: str, reply_id: str, text: str, understanding: Understanding,
            route: RouteResult, final: AssistantReply) -> None:
-    """Keep the assistant's turn in the conversation (text as shown, details in metadata)."""
+    """Keep the assistant's turn in the conversation (text as shown, details in metadata).
+
+    The conversation is sent to the model with the next question, so a private outcome is left out.
+    """
+    outcome = "" if final.private else final.outcome or ""
     jarvis.add_message(conversation_id, MessageCreate(
         role="assistant",
-        content=text or final.outcome or "",
+        content=text or outcome,
         metadata_info={
             "reply_id": reply_id,
             "intent": understanding.intent.intent,
             "entities": understanding.intent.entities,
             "confidence": understanding.intent.confidence,
-            "outcome": final.outcome,
+            "outcome": outcome,
+            "private": final.private,
             "panel": final.panel,
             "action": route.action,
             "provider": understanding.provider,

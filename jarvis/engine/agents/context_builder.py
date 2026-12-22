@@ -4,9 +4,11 @@ from jarvis.engine.models.agents import Agent, AgentVersion
 from jarvis.engine.models.projects import Project
 from jarvis.engine.models.conversations import Conversation, Message
 from jarvis.engine.memory.memory_manager import MemoryManager
+from jarvis.engine.memory.sharing import memories_may_be_sent
 from jarvis.engine.settings.settings_service import SettingsService
 from jarvis.kernel.config import settings
 from jarvis.engine.tools.builtin import BUILTIN_TOOL_MAP
+from jarvis.engine.tools.tool_registry import agent_tool_spec
 
 # Share of the token budget that persistent memory may occupy in the prompt.
 MEMORY_BUDGET_SHARE = 0.4
@@ -97,6 +99,9 @@ class ContextBuilder:
         mem_policy = agent_version.memory_policy or {}
         read_scopes = mem_policy.get("read_scopes", ["global", "agent", "project"])
         
+        if not memories_may_be_sent(self.db, agent_version.model_provider):
+            read_scopes = []
+
         project_id = project.id if project else None
         memory_data = self.memory_manager.get_memory_for_context(
             scopes=read_scopes,
@@ -184,7 +189,7 @@ class ContextBuilder:
             review = set(tool_pol.get("requires_approval", []))
             prompt_layers.append("\n=== AVAILABLE TOOLS ===")
             for name in tools_allowed:
-                spec = BUILTIN_TOOL_MAP[name]
+                spec = agent_tool_spec(name)
                 params = ", ".join(spec.get("input_schema", {}).get("properties", {}).keys())
                 note = " [requires human approval]" if name in review or "*" in review else ""
                 prompt_layers.append(f"- {name}({params}): {spec['description']}{note}")
@@ -214,8 +219,9 @@ class ContextBuilder:
         if "*" in denied:
             return []
         wanted = set(tool_policy.get("allowed", [])) | set(tool_policy.get("requires_approval", []))
-        names = BUILTIN_TOOL_MAP.keys() if "*" in wanted else wanted
-        return sorted(n for n in names if n in BUILTIN_TOOL_MAP and n not in denied)
+        # "*" means every builtin tool; connector actions have to be named.
+        names = wanted | BUILTIN_TOOL_MAP.keys() if "*" in wanted else wanted
+        return sorted(n for n in names if agent_tool_spec(n) is not None and n not in denied)
 
     @staticmethod
     def _fit_memory_to_budget(memory_data: Dict[str, List[Dict[str, Any]]], char_budget: int) -> Dict[str, List[Dict[str, Any]]]:

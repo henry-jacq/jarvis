@@ -2,6 +2,8 @@ import pytest
 from pydantic import ValidationError
 
 from jarvis.kernel.events import (
+    ApprovalRequested,
+    AssistantReply,
     AudioLevel,
     InputEvent,
     InputKind,
@@ -52,3 +54,14 @@ def test_audio_levels_stay_out_of_the_replay_log_but_others_do_not() -> None:
 def test_events_round_trip_through_json() -> None:
     event = InputEvent(kind=InputKind.MOVE, source=InputSource.GESTURE, dx=12.0, dy=-4.0)
     assert InputEvent.model_validate_json(event.model_dump_json()) == event
+
+
+def test_events_holding_private_content_are_not_replayable() -> None:
+    request = {"approval_id": "a1", "execution_id": "e1", "request_type": "CONNECTOR_ACTION"}
+    reply = {"conversation_id": "c1", "reply_id": "r1", "done": True}
+
+    assert not ApprovalRequested(**request, title="Send this email?", body="Dear Priya").replayable
+    assert ApprovalRequested(**request, summary="path: notes.txt").replayable
+    assert not AssistantReply(**reply, outcome="Lunch with Priya at one.", private=True).replayable
+    assert AssistantReply(**reply, outcome="Done, sir.").replayable
+    assert not AudioLevel(level=0.5).replayable

@@ -10,7 +10,7 @@ from jarvis.kernel.config import settings
 from jarvis.kernel.db import SessionLocal
 from jarvis.engine import domain_events
 from jarvis.engine.bootstrap import prepare_database
-from jarvis.engine.facade import NotFound
+from jarvis.engine.facade import Jarvis, NotFound
 from jarvis.engine.policy.confirm import ConfirmationRequired, pairing_key
 from jarvis.service.api.v1.router import api_v1_router
 from jarvis.service.api.v1.events import router as events_router
@@ -45,6 +45,7 @@ def background_scheduler_loop():
     while running_flag:
         db = SessionLocal()
         try:
+            Jarvis(db).expire_approvals()
             scheduler = SchedulerService(db)
             scheduler.evaluate_schedules()
         except Exception as e:

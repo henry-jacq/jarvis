@@ -39,26 +39,21 @@ def cmd_status():
         db.close()
 
 def cmd_resolve_approval(approval_id: str, decision: str, feedback: str = None):
-    db = SessionLocal()
-    try:
-        from jarvis.engine.workflows.workflow_executor import StaticWorkflowExecutor
-        wf_executor = StaticWorkflowExecutor(db)
-        wf_svc = WorkflowService(db)
-        appr = wf_svc.get_approval_request(approval_id)
-        if not appr:
+    from jarvis.engine.facade import Jarvis, NotFound
+    from jarvis.engine.policy.confirm import ConfirmationRequired
+
+    with Jarvis.open() as jarvis:
+        try:
+            appr = jarvis.get_approval(approval_id)
+            exec_rec = jarvis.decide_approval(appr.execution_id, approval_id, decision, feedback)
+        except NotFound:
             print(f"Error: Approval request '{approval_id}' not found.")
             return
-
-        exec_rec = wf_executor.resume_execution(
-            execution_id=appr.execution_id,
-            approval_id=approval_id,
-            decision=decision,
-            feedback=feedback
-        )
+        except (ConfirmationRequired, ValueError) as exc:
+            print(f"Error: {exc}")
+            return
         print(f"Successfully resolved approval '{approval_id}' as {decision.upper()}.")
         print(f"Execution status is now: {exec_rec.status}")
-    finally:
-        db.close()
 
 def cmd_decay_memory(factor: float):
     db = SessionLocal()

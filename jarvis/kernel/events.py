@@ -28,6 +28,11 @@ class Event(BaseModel):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     ts: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
+    @property
+    def replayable(self) -> bool:
+        """Whether the bus may keep this event for clients that reconnect. Private content must not linger."""
+        return self.record
+
 
 # --- Input -----------------------------------------------------------------
 
@@ -255,6 +260,12 @@ class ApprovalRequested(Event):
     #: The request can no longer be approved after this time.
     expires_at: datetime | None = None
 
+    @property
+    def replayable(self) -> bool:
+        """A preview may be a whole email. Clients fetch the pending requests when they connect."""
+        has_preview = bool(self.title or self.fields or self.body)
+        return self.record and not has_preview
+
 
 SUMMARY_LENGTH = 160
 
@@ -357,6 +368,10 @@ class AssistantReply(Event):
     #: Final event only: the outcome holds private data (mail, calendar, files, now playing).
     #: It is for the screen and the local voice, and is never stored in the chat history.
     private: bool = False
+
+    @property
+    def replayable(self) -> bool:
+        return self.record and not self.private
 
 
 class UsageRecorded(Event):

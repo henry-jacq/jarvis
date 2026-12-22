@@ -1,9 +1,9 @@
 """Intent to action: each understood intent becomes facade calls and a one-line outcome.
 
 The router calls only the `Jarvis` facade. Every outcome line comes from the persona's
-templates. Intents whose effect isn't "none" are never carried out here: they answer with
-the persona's confirmation line, and the work must go through the approval and ConfirmToken
-flow (the desktop's confirmation sheet). Agent runs (`task.run`) already pass every tool
+templates. Work whose effect isn't "none" is never carried out here: it answers with the
+persona's confirmation line and goes through the approval and ConfirmToken flow (the
+desktop's confirmation sheet). Agent runs (`task.run`) already pass every tool
 call through that flow, so a spending tool pauses the run for on-screen approval.
 """
 
@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from typing import Any
+
+from pydantic import JsonValue
 
 from jarvis.engine.assistant.intents import (
     HUD_PANELS,
@@ -28,6 +30,7 @@ from jarvis.engine.assistant.intents import (
 )
 from jarvis.engine.assistant.persona import Persona
 from jarvis.engine.assistant.timeparse import TIMEZONE, to_schedule_expression
+from jarvis.engine.connectors import registry as connector_registry
 from jarvis.engine.domain_events import job_update
 from jarvis.engine.facade import Jarvis, NotFound
 from jarvis.engine.models.jobs import Job
@@ -38,9 +41,9 @@ from jarvis.engine.policy.confirm import ConfirmationRequired
 
 logger = logging.getLogger(__name__)
 
-#: The real-world effect of each intent (as tools declare theirs). Anything but "none" is
-#: refused here with the confirmation line; Phase 4 connectors will route such intents to
-#: an approval request the desktop's confirmation sheet resolves.
+#: The real-world effect of each intent the router handles itself (as tools declare theirs).
+#: Anything but "none" is refused here with the confirmation line. Connector actions aren't
+#: listed: their manifest declares the effect, and the facade asks on the confirmation sheet.
 EFFECTS: dict[str, str] = {
     "chat": "none",
     "hud.show_panel": "none",
@@ -86,6 +89,8 @@ class RouteResult:
     #: Set when the action failed (the outcome line then says so).
     error: str | None = None
     data: dict[str, Any] = field(default_factory=dict)
+    #: The outcome holds private data: shown and spoken locally, never stored or sent to a model.
+    private: bool = False
 
 
 def _clip(text: str, limit: int) -> str:
@@ -100,6 +105,9 @@ class Router:
 
     def route(self, intent: Intent, conversation_id: str | None = None) -> RouteResult:
         line = self.persona.line
+        tool = connector_registry.intent_tool(intent.intent)
+        if tool is not None:
+            return self._connector(tool.name, intent.entities, conversation_id)
         if EFFECTS.get(intent.intent, "irreversible") != "none":
             return RouteResult(outcome=line("confirm"))
         entities, problem = entity_problem(intent)
@@ -116,6 +124,14 @@ class Router:
             logger.exception("Assistant action failed for %s", intent.intent)
             return RouteResult(outcome=line("failed", reason=_clip(str(exc) or type(exc).__name__, RESULT_CHARS)),
                                error=str(exc) or type(exc).__name__)
+
+    def _connector(self, name: str, entities: dict[str, JsonValue], conversation_id: str | None) -> RouteResult:
+        """A connector's action. One with an effect only asks: the confirmation sheet decides it."""
+        fields = connector_registry.find_tool(name).action.args.model_fields
+        args = {key: value for key, value in entities.items() if key in fields and value not in (None, "")}
+        done = self.jarvis.run_connector_action(name, args, source="assistant", conversation_id=conversation_id)
+        return RouteResult(outcome=done.text, action=name, error=done.error, private=done.private,
+                           data={"status": done.status, "execution_id": done.execution_id})
 
     # ── handlers ────────────────────────────────────────────────────────────
 

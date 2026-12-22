@@ -10,13 +10,12 @@ from sqlalchemy.orm import sessionmaker
 from jarvis.engine import domain_events, llm
 from jarvis.engine.assistant import service as assistant_service
 from jarvis.engine.assistant.agent import AssistantAgent
-from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.facade import Jarvis
 from jarvis.engine.llm import reload_providers
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.config import settings
-from jarvis.kernel.db import make_engine
 from tests.engine.assistant import scripted
+from tests.support import fresh_database
 
 
 class RecordingBus(EventBus):
@@ -53,8 +52,7 @@ def bus(monkeypatch) -> RecordingBus:
 
 @pytest.fixture
 def factory(tmp_path: Path):
-    engine = make_engine("sqlite:///" + (tmp_path / "assistant.db").as_posix())
-    prepare_database(engine)
+    engine = fresh_database(tmp_path / "assistant.db")
     yield sessionmaker(bind=engine, autoflush=False)
     engine.dispose()
 
@@ -83,6 +81,7 @@ def providers(monkeypatch):
     scripted.install("primary", "backup")
     scripted.SCRIPTS.clear()
     scripted.CALLS.clear()
+    scripted.PROMPTS.clear()
     assistant_service.set_agent_factory(lambda: AssistantAgent(provider="primary", fallback="backup"))
     yield
     assistant_service.set_agent_factory(None)

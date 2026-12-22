@@ -10,7 +10,6 @@ from sqlalchemy.orm import sessionmaker
 from jarvis.engine import llm
 from jarvis.engine.agents.agent_service import AgentService
 from jarvis.engine.agents.executor import SimpleAgentExecutor
-from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.llm import LLMProvider, LLMResponse, ProviderConfig, register_provider, register_provider_type
 from jarvis.engine.models.executions import ExecutionApprovalRequest
 from jarvis.engine.policy import confirm
@@ -19,9 +18,10 @@ from jarvis.engine.policy.effects import ToolEffect, parse_effect, tool_effect
 from jarvis.engine.policy.permission_engine import PermissionEngine
 from jarvis.engine.schemas.agent import AgentCreate, AgentVersionCreate
 from jarvis.engine.tools import builtin
-from jarvis.kernel.db import get_db, make_engine
+from jarvis.kernel.db import get_db
 from jarvis.service.app import app
 from jarvis.service.auth import service_token
+from tests.support import fresh_database
 
 SCRIPT: list[str] = []
 
@@ -50,8 +50,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "risk_level": "HIGH",
         "effect": "message",
     })
-    engine = make_engine("sqlite:///" + (tmp_path / "confirm.db").as_posix())
-    prepare_database(engine)
+    engine = fresh_database(tmp_path / "confirm.db")
     Session = sessionmaker(bind=engine, autoflush=False)
 
     def override():
@@ -185,3 +184,19 @@ def test_permission_engine_reason_names_the_effect(env) -> None:
     version = AgentService(db).get_active_version(agent)
     decision, reason = PermissionEngine(db).evaluate_tool_request(version, "send_note", {}, execution_id=None)
     assert decision == "REVIEW" and "message" in reason
+
+
+def test_neither_the_admin_command_nor_the_executor_skips_the_token(env, monkeypatch, capsys) -> None:
+    """`jarvis admin approve` used to resume the execution directly, without a ConfirmToken."""
+    from jarvis.cli import admin
+    from jarvis.engine import facade
+    from jarvis.engine.workflows.workflow_executor import StaticWorkflowExecutor
+
+    db, _ = env
+    approval = _pending(db, "send_note", {"allowed": ["send_note"]})
+    with pytest.raises(confirm.ConfirmationRequired):
+        StaticWorkflowExecutor(db).resume_execution(approval.execution_id, approval.id, "APPROVED")
+    monkeypatch.setattr(facade, "SessionLocal", sessionmaker(bind=db.get_bind(), autoflush=False))
+    admin.main(["approve", approval.id])
+    assert "confirm it on the Jarvis desktop" in capsys.readouterr().out
+    assert SENT == []

@@ -68,13 +68,17 @@ class ExecutionApprovalRequest(Base):
     id = Column(String(36), primary_key=True, default=generate_uuid)
     execution_id = Column(String(36), ForeignKey("executions.id"), nullable=False)
     node_key = Column(String(255), nullable=True)
-    request_type = Column(String(50), nullable=False) # NODE_APPROVAL, TOOL_EXECUTION
+    request_type = Column(String(50), nullable=False) # NODE_APPROVAL, TOOL_EXECUTION, CONNECTOR_ACTION
     tool_name = Column(String(255), nullable=True)
     tool_args = Column(JSON, nullable=True, default=dict)
-    status = Column(String(50), nullable=False, default="PENDING") # PENDING, APPROVED, REJECTED
+    status = Column(String(50), nullable=False, default="PENDING") # PENDING, APPROVED, REJECTED, EXPIRED
     # True when the gated tool spends money, sends a message or is irreversible: only the
     # desktop confirmation sheet (with a ConfirmToken) can approve it.
     on_screen_only = Column(Boolean, nullable=False, default=False, server_default=sa_false())
+    # Connector actions: what the confirmation sheet shows ({"title", "fields", "body"}), and until
+    # when it can be approved. Private arguments and previews are erased once decided.
+    preview = Column(JSON, nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
     reviewer_feedback = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now)
     resolved_at = Column(DateTime(timezone=True), nullable=True)

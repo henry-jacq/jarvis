@@ -27,10 +27,16 @@ from collections.abc import AsyncIterator
 from typing import Any, TypeVar
 
 import httpx
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from jarvis.engine.schemas.agent import AgentCreate, AgentResponse, AgentVersionCreate, AgentVersionResponse
 from jarvis.engine.schemas.assistant import UsageSummary, UtteranceAccepted, UtteranceRequest
+from jarvis.engine.schemas.connector import (
+    ConnectorActionResponse,
+    ConnectorActivity,
+    ConnectorInfo,
+    ConnectorSignIn,
+)
 from jarvis.engine.schemas.conversation import ConversationCreate, ConversationResponse, MessageResponse
 from jarvis.engine.schemas.execution import ApprovalRequestResponse, ExecutionEventResponse, ExecutionResponse
 from jarvis.engine.schemas.job import JobAttemptResponse, JobCreate, JobResponse
@@ -239,6 +245,27 @@ class JarvisClient:
         path = f"/executions/{execution_id}/approvals/{approval_id}/decision"
         return self._one(ExecutionResponse, self._post(path, body))
 
+    # ── connectors ──────────────────────────────────────────────────────────
+
+    def connectors(self) -> list[ConnectorInfo]:
+        return self._many(ConnectorInfo, self._get("/connectors"))
+
+    def connect(self, connector_id: str) -> ConnectorSignIn:
+        """Start signing in: open the returned page; a ConnectorStatus event follows."""
+        return self._one(ConnectorSignIn, self._post(f"/connectors/{connector_id}/connect"))
+
+    def disconnect(self, connector_id: str) -> ConnectorInfo:
+        return self._one(ConnectorInfo, self._post(f"/connectors/{connector_id}/disconnect"))
+
+    def connector_activity(self, connector_id: str, limit: int = 20) -> list[ConnectorActivity]:
+        return self._many(ConnectorActivity, self._get(f"/connectors/{connector_id}/activity", limit=limit))
+
+    def run_connector(self, name: str, args: dict[str, JsonValue] | None = None, source: str = "rest",
+                      conversation_id: str | None = None) -> ConnectorActionResponse:
+        """Run one action. Status "waiting" means the desktop's confirmation sheet has it now."""
+        body = {"args": args or {}, "source": source, "conversation_id": conversation_id}
+        return self._one(ConnectorActionResponse, self._post(f"/connectors/actions/{name}", body))
+
     # ── projects, jobs, schedules ───────────────────────────────────────────
 
     def list_projects(self) -> list[ProjectResponse]:
@@ -397,7 +424,8 @@ class JarvisClient:
                     delay = retry_delay
                     async for raw in socket:
                         event = event_from_json(json.loads(raw))
-                        cursor = event.id
+                        if event.replayable:  # the service can't resume after an event it didn't keep
+                            cursor = event.id
                         yield event
                     if socket.close_code == 1008:
                         raise Unauthorized(401, "The service refused the token.")

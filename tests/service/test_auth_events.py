@@ -8,14 +8,13 @@ from sqlalchemy.orm import sessionmaker
 from starlette.websockets import WebSocketDisconnect
 
 from jarvis.engine import domain_events
-from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.facade import Jarvis
 from jarvis.engine.schemas.job import JobCreate
 from jarvis.kernel.bus import EventBus
-from jarvis.kernel.db import make_engine
 from jarvis.kernel.events import JobUpdate, Notice, event_from_json, event_to_json
 from jarvis.service import auth
 from jarvis.service.app import app
+from tests.support import fresh_database
 
 TOKEN = "test-token-123"
 
@@ -85,8 +84,7 @@ def test_events_socket_replays_after_a_cursor(bus: EventBus) -> None:
 
 
 def test_events_socket_delivers_domain_events_after_commit(bus: EventBus, tmp_path: Path) -> None:
-    engine = make_engine("sqlite:///" + (tmp_path / "ws.db").as_posix())
-    prepare_database(engine)
+    engine = fresh_database(tmp_path / "ws.db")
     db = sessionmaker(bind=engine)()
     try:
         with TestClient(app).websocket_connect(f"/api/v1/events?token={TOKEN}") as ws:

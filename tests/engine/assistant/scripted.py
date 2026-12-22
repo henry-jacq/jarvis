@@ -19,6 +19,7 @@ from jarvis.engine.llm import LLMProvider, ProviderConfig, register_provider, re
 Answer = dict[str, Any] | str | Exception
 SCRIPTS: dict[str, Callable[[str], Answer] | list[Answer] | Answer] = {}
 CALLS: list[tuple[str, str]] = []  # (provider, user text) per model call
+PROMPTS: list[str] = []  # everything each call was sent: system prompt, history and the new text
 CHUNK = 6
 
 
@@ -54,11 +55,13 @@ class ScriptedAssistantProvider(LLMProvider):
         model_name = f"{name}-model"
 
         def respond(messages, info: AgentInfo) -> ModelResponse:
+            PROMPTS.append(repr(messages))
             args = _args(_answer(name, last_user_text(messages)))
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)],
                                  usage=RequestUsage(input_tokens=100, output_tokens=20), model_name=model_name)
 
         async def stream(messages, info: AgentInfo):
+            PROMPTS.append(repr(messages))
             args = _args(_answer(name, last_user_text(messages)))
             tool = info.output_tools[0].name
             for start in range(0, len(args), CHUNK):

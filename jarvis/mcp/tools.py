@@ -587,11 +587,56 @@ def list_pending_approvals(client: JarvisClient, args: dict[str, Any]) -> Any:
             "node_key":     a.node_key,
             "request_type": a.request_type,
             "tool_name":    a.tool_name,
-            "tool_args":    a.tool_args,
+            # What a connector action will send or save is for the owner's screen, not a model.
+            "tool_args":    a.tool_args if a.request_type != "CONNECTOR_ACTION" else "(shown on the Jarvis desktop)",
             "created_at":   str(a.created_at),
         }
         for a in client.pending_approvals()
     ]
+
+
+@tool(
+    "jarvis_list_connectors",
+    (
+        "List Jarvis's connectors (volume, media, calendar, email, hand-offs), their state and actions. "
+        "Actions marked private keep their results on the user's own screen."
+    ),
+    {'type': 'object', 'properties': {}, 'required': []},
+)
+def list_connectors(client: JarvisClient, args: dict[str, Any]) -> Any:
+    return [
+        {
+            "id": c.id,
+            "name": c.name,
+            "state": c.state,
+            "actions": [
+                {"name": a.name, "description": a.description, "needs_confirmation": a.effect != "none",
+                 "private": a.private, "input_schema": a.input_schema}
+                for a in c.actions
+            ],
+        }
+        for c in client.connectors()
+    ]
+
+
+@tool(
+    "jarvis_run_connector_action",
+    (
+        "Run one connector action by name (see jarvis_list_connectors). Anything that spends money, sends a "
+        "message or can't be undone returns status 'waiting' until the user confirms it on the Jarvis desktop."
+    ),
+    {'type': 'object',
+     'properties': {'name': {'type': 'string', 'description': 'The action name'},
+                    'args': {'type': 'object', 'description': 'Its arguments, matching its input_schema'}},
+     'required': ['name']},
+)
+def run_connector_action(client: JarvisClient, args: dict[str, Any]) -> Any:
+    done = client.run_connector(args["name"], args.get("args") or {}, source="mcp")
+    result: dict[str, Any] = {"status": done.status, "text": done.text}
+    if not done.private:
+        result["items"] = [item.model_dump(mode="json") for item in done.items]
+        result["link"] = done.link
+    return result
 
 
 @tool(

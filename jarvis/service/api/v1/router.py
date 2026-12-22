@@ -15,6 +15,7 @@ from jarvis.service.api.v1.llm import router as llm_router
 from jarvis.service.api.v1.system import router as system_router
 from jarvis.service.api.v1.approvals import router as approvals_router
 from jarvis.service.api.v1.assistant import router as assistant_router
+from jarvis.service.api.v1.connectors import router as connectors_router
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(settings_router)
@@ -33,3 +34,4 @@ api_v1_router.include_router(llm_router)
 api_v1_router.include_router(system_router)
 api_v1_router.include_router(approvals_router)
 api_v1_router.include_router(assistant_router)
+api_v1_router.include_router(connectors_router)

@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from jarvis.engine.models.security import PermissionPolicy, AuditEvent
 from jarvis.engine.models.agents import AgentVersion
 from jarvis.engine.models.executions import ExecutionApprovalRequest
+from jarvis.engine.connectors.registry import find_tool
 from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS, tool_effect
 
 class PermissionEngine:
@@ -33,13 +34,19 @@ class PermissionEngine:
 
         # Zero-trust: a tool runs only if the policy names it (or "*") in `allowed`.
         # Precedence: denied > requires_approval > allowed > default deny.
-        if tool_name in denied or "*" in denied:
+        # Connector actions must be named: "*" covers the builtin tools only. Agents pass results to
+        # a model, so private actions and those needing the sheet aren't open to them at all.
+        connector_tool = find_tool(tool_name)
+        if connector_tool is not None and not connector_tool.agent_usable:
+            decision = "DENY"
+            reason = f"'{tool_name}' is for the user to ask Jarvis directly; agents can't use it."
+        elif tool_name in denied or "*" in denied:
             decision = "DENY"
             reason = f"Tool '{tool_name}' is explicitly denied by agent security policy."
         elif tool_name in requires_approval or "*" in requires_approval:
             decision = "REVIEW"
             reason = f"Tool '{tool_name}' requires human approval before execution."
-        elif tool_name in allowed or "*" in allowed:
+        elif tool_name in allowed or ("*" in allowed and connector_tool is None):
             decision = "ALLOW"
             reason = "Tool request matches allowed agent policy."
         elif allowed:
@@ -77,7 +84,8 @@ class PermissionEngine:
             execution_id=execution_id,
             tool_name=tool_name,
             decision=decision,
-            details={"args": tool_args, "reason": reason}
+            details={"args": {} if connector_tool and connector_tool.action.private else tool_args,
+                     "reason": reason}
         )
         self.db.add(audit_entry)
         self.db.commit()

@@ -1,6 +1,6 @@
 from typing import Optional, Dict, Any, List
-from datetime import datetime
-from pydantic import BaseModel, ConfigDict
+from datetime import datetime, timezone
+from pydantic import BaseModel, ConfigDict, field_validator
 
 class ExecutionRequest(BaseModel):
     task: str
@@ -61,4 +61,10 @@ class ApprovalRequestResponse(BaseModel):
     resolved_at: Optional[datetime]
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("expires_at")
+    @classmethod
+    def _utc(cls, value: Optional[datetime]) -> Optional[datetime]:
+        """SQLite returns naive UTC times; without the zone the HUD would read them as local."""
+        return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
 

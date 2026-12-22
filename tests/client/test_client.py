@@ -12,14 +12,14 @@ from sqlalchemy.orm import sessionmaker
 import jarvis.client as client_module
 from jarvis.client import ApiError, JarvisClient, ServiceUnavailable, Unauthorized, ensure_service
 from jarvis.engine import domain_events
-from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.schemas.agent import AgentCreate, AgentVersionCreate
 from jarvis.engine.schemas.job import JobCreate
 from jarvis.kernel.bus import EventBus
-from jarvis.kernel.db import get_db, make_engine
+from jarvis.kernel.db import get_db
 from jarvis.kernel.events import Notice
 from jarvis.service import auth
 from jarvis.service.app import app
+from tests.support import fresh_database
 
 TOKEN = "client-test-token"
 
@@ -28,8 +28,7 @@ TOKEN = "client-test-token"
 def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv(auth.TOKEN_ENV, TOKEN)
     monkeypatch.setattr(domain_events, "bus", EventBus())
-    engine = make_engine("sqlite:///" + (tmp_path / "client.db").as_posix())
-    prepare_database(engine)
+    engine = fresh_database(tmp_path / "client.db")
     Session = sessionmaker(bind=engine, autoflush=False)
 
     def override():

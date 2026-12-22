@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 from jarvis.engine import domain_events
-from jarvis.engine.bootstrap import prepare_database
 from jarvis.engine.facade import Jarvis, NotFound
 from jarvis.engine.jobs.worker import WorkerEngine
 from jarvis.engine.models.settings import AppSetting
@@ -15,14 +14,13 @@ from jarvis.engine.schemas.agent import AgentCreate, AgentVersionCreate
 from jarvis.engine.schemas.job import JobCreate
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
 from jarvis.kernel.bus import EventBus
-from jarvis.kernel.db import make_engine
 from jarvis.kernel.events import Event, ExecutionUpdated, JobState, JobUpdate, MemoryChanged
+from tests.support import fresh_database
 
 
 @pytest.fixture
 def jarvis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    engine = make_engine("sqlite:///" + (tmp_path / "events.db").as_posix())
-    prepare_database(engine)
+    engine = fresh_database(tmp_path / "events.db")
     bus = EventBus()
     monkeypatch.setattr(domain_events, "bus", bus)
     db = sessionmaker(bind=engine)()

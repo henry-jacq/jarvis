@@ -6,16 +6,15 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from jarvis.engine.bootstrap import prepare_database
-from jarvis.kernel.db import get_db, make_engine
+from jarvis.kernel.db import get_db
 from jarvis.service.app import app
 from jarvis.service.auth import service_token
+from tests.support import fresh_database
 
 
 @pytest.fixture
 def client(tmp_path: Path):
-    engine = make_engine("sqlite:///" + (tmp_path / "api.db").as_posix())
-    prepare_database(engine)
+    engine = fresh_database(tmp_path / "api.db")
     Session = sessionmaker(bind=engine, autoflush=False)
 
     def override():

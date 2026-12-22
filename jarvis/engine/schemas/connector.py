@@ -1,9 +1,9 @@
 """Request and response models for connectors (Phase 4): shared by REST, jarvis.client, the CLI and the HUD."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
 from jarvis.kernel.events import ResultItem
 
@@ -15,7 +15,7 @@ class ConnectorActionInfo(BaseModel):
     description: str
     effect: str
     private: bool
-    input_schema: Dict[str, Any]
+    input_schema: Dict[str, JsonValue]
 
 
 class ConnectorInfo(BaseModel):
@@ -34,7 +34,10 @@ class ConnectorInfo(BaseModel):
 
 
 class ConnectorActionRequest(BaseModel):
-    args: Dict[str, Any] = Field(default_factory=dict)
+    args: Dict[str, JsonValue] = Field(default_factory=dict)
+    #: Who is asking. Private results go only to the owner's own surfaces, never to "mcp".
+    source: Literal["rest", "desktop", "cli", "mcp"] = "rest"
+    conversation_id: Optional[str] = None
 
 
 class ConnectorActionResponse(BaseModel):

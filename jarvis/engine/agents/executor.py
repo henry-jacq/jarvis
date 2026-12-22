@@ -36,8 +36,7 @@ from jarvis.engine.models.executions import Execution, ExecutionEvent, Execution
 from jarvis.engine.agents.agent_service import AgentService
 from jarvis.engine.projects.project_service import ProjectService
 from jarvis.engine.agents.context_builder import ContextBuilder
-from jarvis.engine.tools.builtin import BUILTIN_TOOL_MAP
-from jarvis.engine.tools.tool_registry import ToolRegistry
+from jarvis.engine.tools.tool_registry import ToolRegistry, agent_tool_spec
 from jarvis.engine.memory.memory_manager import MemoryManager
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
 from jarvis.engine.agents.directives import MAX_TOOL_CALLS_PER_TURN, ToolCall, parse_directives
@@ -219,10 +218,10 @@ class SimpleAgentExecutor:
         return [
             ToolDefinition(
                 name=name,
-                description=BUILTIN_TOOL_MAP[name]["description"],
-                parameters_json_schema=BUILTIN_TOOL_MAP[name].get("input_schema") or {"type": "object", "properties": {}},
+                description=spec["description"],
+                parameters_json_schema=spec.get("input_schema") or {"type": "object", "properties": {}},
             )
-            for name in tool_names if name in BUILTIN_TOOL_MAP
+            for name in tool_names if (spec := agent_tool_spec(name)) is not None
         ]
 
     def _call_llm(self, run: _Run) -> None:

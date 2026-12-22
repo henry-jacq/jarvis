@@ -11,7 +11,11 @@ from typing import Any, Literal, Optional, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from jarvis.engine.connectors import registry
 from jarvis.kernel.events import PANELS
+
+#: Intents carried out by a connector action: intent -> tool name (from the connectors' manifests).
+CONNECTOR_INTENTS: dict[str, str] = registry.builtin_intents()
 
 IntentName = Literal[
     "chat",
@@ -26,6 +30,7 @@ IntentName = Literal[
     "approval.list",
     "system.status",
     "connector.request",
+    *CONNECTOR_INTENTS,
     "unknown",
 ]
 INTENTS: tuple[str, ...] = get_args(IntentName)
@@ -137,6 +142,7 @@ INTENT_GUIDE: dict[str, str] = {
         "Anything needing an outside service (email, calendar, shopping, rides, travel, food). "
         "entities: {connector: the service, request?: what was asked}"
     ),
+    **{intent: registry.find_tool(name).action.guide for intent, name in CONNECTOR_INTENTS.items()},
     "unknown": "You cannot tell what is wanted. entities: {}",
 }
 

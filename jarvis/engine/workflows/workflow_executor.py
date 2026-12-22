@@ -13,6 +13,7 @@ from jarvis.engine.tools.tool_registry import ToolRegistry
 from jarvis.engine.workflows.workflow_compiler import WorkflowCompiler
 from jarvis.engine.workflows.safe_eval import safe_eval
 from jarvis.engine.agents.executor import SimpleAgentExecutor
+from jarvis.engine.policy.confirm import ConfirmationRequired
 from jarvis.engine.policy.effects import is_on_screen_only
 
 
@@ -87,15 +88,24 @@ class StaticWorkflowExecutor:
         execution_id: str,
         approval_id: str,
         decision: str,
-        feedback: Optional[str] = None
+        feedback: Optional[str] = None,
+        confirmed: bool = False,
     ) -> Execution:
-        """Resolve a pending approval (workflow node gate or gated tool call) and continue the run."""
+        """Resolve a pending approval (workflow node gate or gated tool call) and continue the run.
+
+        `confirmed` says the caller has just spent a ConfirmToken for it (only the facade does).
+        """
         execution = self.db.query(Execution).filter(Execution.id == execution_id).first()
         if not execution:
             raise ValueError(f"Execution '{execution_id}' not found.")
         approval = self.workflow_service.get_approval_request(approval_id)
         if not approval or approval.execution_id != execution.id:
             raise ValueError(f"Approval '{approval_id}' does not belong to execution '{execution_id}'.")
+        if approval.request_type == "CONNECTOR_ACTION":
+            raise ValueError(f"Approval '{approval_id}' is a connector action; decide it through the facade.")
+        on_screen_only = approval.on_screen_only or is_on_screen_only(self.db, approval.tool_name)
+        if (decision or "").upper() == "APPROVED" and on_screen_only and not confirmed:
+            raise ConfirmationRequired(f"Approval '{approval_id}' has to be confirmed on the Jarvis desktop.")
         if execution.status != "WAITING_FOR_APPROVAL":
             raise ValueError(f"Execution '{execution_id}' is not waiting for approval (status {execution.status}).")
 

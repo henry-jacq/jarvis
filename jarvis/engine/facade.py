@@ -21,11 +21,16 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, TypeVar
 
+from pydantic import JsonValue
 from sqlalchemy.orm import Session
 
 from jarvis.engine import domain_events
 from jarvis.engine.agents.agent_service import AgentService
 from jarvis.engine.agents.executor import SimpleAgentExecutor
+from jarvis.engine.connectors import registry as connector_registry
+from jarvis.engine.connectors.base import Connector, ConnectorError
+from jarvis.engine.connectors.service import REQUEST_TYPE as CONNECTOR_ACTION
+from jarvis.engine.connectors.service import ConnectorService
 from jarvis.engine.conversations.conversation_service import ConversationService
 from jarvis.engine.jobs.job_manager import JobManager
 from jarvis.engine.jobs.queue_service import QueueService
@@ -49,6 +54,12 @@ from jarvis.engine.policy.effects import is_on_screen_only
 from jarvis.engine.projects.project_service import ProjectService
 from jarvis.engine.schemas.agent import AgentCreate, AgentVersionCreate
 from jarvis.engine.schemas.assistant import UsageSummary, UtteranceAccepted
+from jarvis.engine.schemas.connector import (
+    ConnectorActionResponse,
+    ConnectorActivity,
+    ConnectorInfo,
+    ConnectorSignIn,
+)
 from jarvis.engine.schemas.conversation import ConversationCreate, MessageCreate, ProjectSuggestionResponse
 from jarvis.engine.schemas.job import JobCreate
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
@@ -241,6 +252,7 @@ class Jarvis:
         approval = self.get_approval(approval_id)
         if not check_pairing_proof(approval_id, pairing_proof):
             raise ConfirmationRequired("Only the paired Jarvis desktop can confirm this action.")
+        self.expire_approvals()
         if approval.status != "PENDING":
             raise ValueError(f"Approval '{approval_id}' was already resolved ({approval.status}).")
         if not self.approval_is_on_screen_only(approval):
@@ -261,19 +273,69 @@ class Jarvis:
         ConfirmToken minted for it by the desktop confirmation sheet; rejecting never does.
         """
         approval = WorkflowService(self.db).get_approval_request(approval_id)
+        connector_action = approval is not None and approval.request_type == CONNECTOR_ACTION
+        confirmed = False
         if (
             approval is not None
             and (decision or "").upper() == "APPROVED"
-            and self.approval_is_on_screen_only(approval)
-            and not CONFIRM_TOKENS.consume(approval_id, confirm_token)
+            and (connector_action or self.approval_is_on_screen_only(approval))
         ):
-            raise ConfirmationRequired(
-                f"Approval '{approval_id}' spends money, sends a message or cannot be undone: "
-                "confirm it on the Jarvis desktop."
-            )
+            confirmed = CONFIRM_TOKENS.consume(approval_id, confirm_token)
+            if not confirmed:
+                raise ConfirmationRequired(
+                    f"Approval '{approval_id}' spends money, sends a message or cannot be undone: "
+                    "confirm it on the Jarvis desktop."
+                )
+        if connector_action:
+            if approval.execution_id != execution_id:
+                raise ValueError(f"Approval '{approval_id}' does not belong to execution '{execution_id}'.")
+            return self._connectors().decide(approval, decision, feedback, confirmed=confirmed)
         return StaticWorkflowExecutor(self.db).resume_execution(
-            execution_id=execution_id, approval_id=approval_id, decision=decision, feedback=feedback
+            execution_id=execution_id, approval_id=approval_id, decision=decision, feedback=feedback,
+            confirmed=confirmed,
         )
+
+    def expire_approvals(self) -> int:
+        """Close connector requests nobody confirmed in time (the scheduler calls this too)."""
+        return self._connectors().expire()
+
+    # ── connectors ──────────────────────────────────────────────────────────
+
+    def _connectors(self) -> ConnectorService:
+        return ConnectorService(self.db, self.bus)
+
+    @staticmethod
+    def _connector(connector_id: str) -> type[Connector]:
+        return _found(connector_registry.get_connector(connector_id), "Connector", connector_id)
+
+    def connectors(self) -> list[ConnectorInfo]:
+        """Every connector: its state, its actions, and the only hosts and sites it may reach."""
+        return self._connectors().infos()
+
+    def connector_activity(self, connector_id: str, limit: int = 20) -> list[ConnectorActivity]:
+        """What a connector recently did and which hosts it contacted, newest first (never contents)."""
+        return self._connectors().activity(self._connector(connector_id), limit)
+
+    def connect_connector(self, connector_id: str) -> ConnectorSignIn:
+        """Start signing in; returns the page to open. `ValueError` if it has no sign-in or can't start."""
+        try:
+            return self._connectors().connect(self._connector(connector_id))
+        except ConnectorError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def disconnect_connector(self, connector_id: str) -> ConnectorInfo:
+        """Revoke and forget a connector's sign-in."""
+        return self._connectors().disconnect(self._connector(connector_id))
+
+    def run_connector_action(self, name: str, args: dict[str, JsonValue] | None = None, source: str = "rest",
+                             conversation_id: str | None = None) -> ConnectorActionResponse:
+        """Do something through a connector: the one path for the assistant, CLI, REST, MCP and agents.
+
+        An action that spends, sends or can't be undone comes back as "waiting": it runs only once
+        confirmed on the desktop. An unknown name raises `NotFound`; nothing is guessed.
+        """
+        tool = _found(connector_registry.find_tool(name), "Connector action", name)
+        return self._connectors().run(tool, args or {}, source=source, conversation_id=conversation_id)
 
     # ── projects ────────────────────────────────────────────────────────────
 

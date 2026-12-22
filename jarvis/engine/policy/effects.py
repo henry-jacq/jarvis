@@ -34,7 +34,8 @@ def parse_effect(value: str | None) -> ToolEffect:
 
 
 def tool_effect(db: Session | None, tool_name: str | None) -> ToolEffect:
-    """The declared effect of `tool_name`: the builtin definition first, then the tool registry row."""
+    """The declared effect of `tool_name`: the builtin definition, a connector's manifest, then the
+    tool registry row. A tool nobody has declared fails closed, as irreversible."""
     if not tool_name:
         return ToolEffect.NONE
     from jarvis.engine.tools.builtin import BUILTIN_TOOL_MAP
@@ -42,12 +43,17 @@ def tool_effect(db: Session | None, tool_name: str | None) -> ToolEffect:
     spec = BUILTIN_TOOL_MAP.get(tool_name)
     if spec is not None:
         return parse_effect(spec.get("effect"))
+    from jarvis.engine.connectors.registry import find_tool
+
+    connector_tool = find_tool(tool_name)
+    if connector_tool is not None:
+        return connector_tool.action.effect
     if db is None:
-        return ToolEffect.NONE
+        return ToolEffect.IRREVERSIBLE
     from jarvis.engine.models.tools import Tool
 
     row = db.query(Tool).filter(Tool.name == tool_name).first()
-    return parse_effect(row.effect) if row is not None else ToolEffect.NONE
+    return parse_effect(row.effect) if row is not None else ToolEffect.IRREVERSIBLE
 
 
 def is_on_screen_only(db: Session | None, tool_name: str | None) -> bool:

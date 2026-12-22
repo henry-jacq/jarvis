@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import ClassVar, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict
@@ -35,6 +35,7 @@ from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS, ToolEffect
 from jarvis.kernel.events import ConnectorState, PreviewField, ResultItem
 
 Tier = Literal["local", "api", "deeplink"]
+_NEVER_OPEN = frozenset({"http:", "https:", "file:", "javascript:", "data:", "ms-msdt:", "search-ms:", "shell:"})
 
 
 class Args(BaseModel):
@@ -72,6 +73,7 @@ class ActionSpec:
     args: type[Args]
     effect: ToolEffect = ToolEffect.NONE
     private: bool = False
+    #: `private` covers both the arguments and the results.
     #: "search" only reads and calls `search()`; "act" changes something and calls `act()`.
     kind: Literal["search", "act"] = "act"
     #: The assistant intent that triggers it, e.g. "email.send"; None keeps it off the assistant.
@@ -97,6 +99,10 @@ class Manifest:
         ids = [action.id for action in self.actions]
         if len(set(ids)) != len(ids):
             raise ValueError(f"{self.id}: duplicate action ids")
+        for entry in self.opens:
+            # A scheme entry allows every link of that scheme, so web and script schemes are out.
+            if entry.lower() in _NEVER_OPEN:
+                raise ValueError(f"{self.id}: list exact HTTPS hosts instead of the scheme {entry!r}")
         for action in self.actions:
             if action.kind == "search" and action.effect in ON_SCREEN_EFFECTS:
                 raise ValueError(f"{self.id}.{action.id}: a search can't have effect {action.effect}")
@@ -118,7 +124,7 @@ class Say:
     """A persona line: a template name from `config/persona/jarvis.toml` and its values."""
 
     template: str
-    values: dict[str, Any] = field(default_factory=dict)
+    values: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -199,23 +205,23 @@ class Connector:
     def disconnect(self) -> None:
         """Revoke and forget the sign-in."""
 
-    def prepare(self, action: ActionSpec, args: Any) -> Any:
+    def prepare(self, action: ActionSpec, args: Args) -> Args:
         """Resolve what the user said into exact values, returning the same args model."""
         return args
 
-    def preview(self, action: ActionSpec, args: Any) -> Preview:
+    def preview(self, action: ActionSpec, args: Args) -> Preview:
         """What the sheet shows. Required for any action with an effect."""
         raise NotImplementedError(f"{self.manifest.tool_name(action)} has an effect but no preview")
 
-    def search(self, action: ActionSpec, args: Any) -> ActionResult:
+    def search(self, action: ActionSpec, args: Args) -> ActionResult:
         raise NotImplementedError(self.manifest.tool_name(action))
 
-    def act(self, action: ActionSpec, args: Any) -> ActionResult:
+    def act(self, action: ActionSpec, args: Args) -> ActionResult:
         raise NotImplementedError(self.manifest.tool_name(action))
 
     # ── the only way in ──────────────────────────────────────────────────
 
-    def run(self, action: ActionSpec, args: Any, confirmation: Confirmation | None = None) -> ActionResult:
+    def run(self, action: ActionSpec, args: Args, confirmation: Confirmation | None = None) -> ActionResult:
         """Run a prepared action. Refuses one with an effect unless it carries its Confirmation."""
         name = self.manifest.tool_name(action)
         if action.effect in ON_SCREEN_EFFECTS and (

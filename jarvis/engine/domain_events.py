@@ -89,7 +89,10 @@ def _events_for(obj: object, created: bool) -> Iterable[Event]:
                 tool_name=obj.tool_name,
                 node_key=obj.node_key,
                 on_screen_only=bool(obj.on_screen_only),
-                summary=summarize_args(obj.tool_args),
+                # A connector's preview replaces the shortened summary: the sheet shows all of it.
+                summary="" if obj.preview else summarize_args(obj.tool_args),
+                **(obj.preview or {}),
+                expires_at=obj.expires_at,
             )
         elif not created and _changed(obj, "status") and obj.status != "PENDING":
             yield ApprovalResolved(approval_id=obj.id, execution_id=obj.execution_id, decision=obj.status)

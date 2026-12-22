@@ -32,6 +32,16 @@ class MemoryKeyring(KeyringBackend):
 TEST_KEYRING = MemoryKeyring()
 keyring.set_keyring(TEST_KEYRING)
 
+from jarvis.engine.connectors import runtime as connector_runtime  # noqa: E402
+
+
+def _refuse(*_args, **_kwargs):
+    raise AssertionError("A test tried to use the network or open a link through a connector.")
+
+
+# Connectors never reach the network, the browser or an app from a test; tests put fakes here.
+connector_runtime.current = connector_runtime.Runtime(open_link=_refuse, transport=_refuse)
+
 
 # ── an in-process service for client-side tests ─────────────────────────────
 
@@ -68,17 +78,16 @@ def service_client(tmp_path, monkeypatch):
 
     from jarvis.client import JarvisClient
     from jarvis.engine import domain_events
-    from jarvis.engine.bootstrap import prepare_database
     from jarvis.kernel.bus import EventBus
-    from jarvis.kernel.db import get_db, make_engine
+    from jarvis.kernel.db import get_db
     from jarvis.service import auth
     from jarvis.service.app import app
+    from tests.support import fresh_database
 
     monkeypatch.setenv(auth.TOKEN_ENV, SERVICE_TOKEN)
     auth.reset_cache()
     monkeypatch.setattr(domain_events, "bus", EventBus())
-    engine = make_engine("sqlite:///" + (tmp_path / "service.db").as_posix())
-    prepare_database(engine)
+    engine = fresh_database(tmp_path / "service.db")
     factory = sessionmaker(bind=engine, autoflush=False)
 
     def override():
