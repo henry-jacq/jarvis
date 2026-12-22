@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 from jarvis.engine.connectors import registry
 from jarvis.kernel.events import PANELS
@@ -39,8 +39,15 @@ INTENTS: tuple[str, ...] = get_args(IntentName)
 HUD_PANELS: tuple[str, ...] = tuple(dict.fromkeys((*PANELS, "usage")))
 
 
+def _require_every_field(schema: dict[str, JsonValue]) -> None:
+    """Models skip optional fields, `entities` included, and only mention the detail in `reply`."""
+    schema["required"] = [*Intent.model_fields]
+
+
 class Intent(BaseModel):
     """One understood utterance. Field order matters: `intent` streams first, `reply` last."""
+
+    model_config = ConfigDict(json_schema_extra=_require_every_field)
 
     intent: IntentName = Field(description="What the user wants; see the intent list.")
     entities: dict[str, Any] = Field(default_factory=dict, description="Details for the intent; see the intent list.")

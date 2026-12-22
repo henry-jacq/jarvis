@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic_ai.exceptions import ModelAPIError
 
 from jarvis.engine.assistant.agent import AssistantAgent, build_history, build_system_prompt
+from jarvis.engine.assistant.intents import Intent
 from jarvis.engine.assistant.persona import get_persona
 from jarvis.engine.assistant.service import accept_utterance, run_turn, wait_for_turn
 from jarvis.engine.assistant.usage import record_usage
@@ -62,6 +63,11 @@ def test_history_and_prompt_carry_persona_memory_and_ist_time(jarvis) -> None:
     assert "sir" in prompt and "city: Chennai" in prompt and "09:00 IST" in prompt
     history = build_history([("user", "a"), ("assistant", "b")] * 5)
     assert len(history) == 6
+
+
+def test_the_model_is_asked_for_every_field_but_may_still_leave_one_out() -> None:
+    assert Intent.model_json_schema()["required"] == ["intent", "entities", "confidence", "reply"]
+    assert Intent.model_validate({"intent": "chat"}).entities == {}
 
 
 def test_invalid_output_is_retried_once_then_becomes_unknown() -> None:
