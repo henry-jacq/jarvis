@@ -73,6 +73,9 @@ class FakeClient:
         self.fail_get: Exception | None = None
         self.fail_set: Exception | None = None
         self.saved: list[Any] = []
+        #: The replay cursor of each connection, and an approval requested just before one opens.
+        self.resumed_from: list[str | None] = []
+        self.requested_while_connecting: Any = None
 
     def pending_approvals(self) -> list[Any]:
         return list(self.approvals)
@@ -90,7 +93,12 @@ class FakeClient:
         self.decided.append((approval_id, decision, confirm_token))
         return SimpleNamespace(status="COMPLETED")
 
-    async def events(self, after: str | None = None, *, reconnect: bool = True):  # noqa: ANN201
+    async def events(self, after: str | None = None, *, reconnect: bool = True, on_open=None):  # noqa: ANN001, ANN201
+        self.resumed_from.append(after)
+        if self.requested_while_connecting is not None:
+            self.approvals.append(self.requested_while_connecting)
+        if on_open is not None:
+            await on_open()
         while True:
             item = await self.stream.get()
             if isinstance(item, Exception):
@@ -288,6 +296,42 @@ async def test_an_approval_from_the_stream_opens_the_sheet(live, pump) -> None: 
                                                    node_key="review"))
     await settle(pump, lambda: live.hud.property("sheetVisible") is True)
     assert live.hud.property("approval")["label"] == "step review"
+    await bridge.stop()
+
+
+async def test_reconnecting_resumes_after_the_last_event_the_service_kept(live, pump) -> None:  # noqa: ANN001
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("serviceState") == "connected")
+    kept = Notice(text="Index ready.")
+    await live.client.stream.put(kept)
+    await live.client.stream.put(ConnectorResult(connector_id="calendar", action="calendar_list", title="Today",
+                                                 items=[ResultItem(title="Dentist")], private=True))
+    await live.client.stream.put(ConnectionError("stream lost"))
+    await settle(pump, lambda: len(live.client.resumed_from) == 2)
+    assert live.client.resumed_from == [None, kept.id]  # the private result isn't in the service's history
+    await bridge.stop()
+
+
+async def test_an_approval_requested_while_the_stream_opens_is_shown(live, pump) -> None:  # noqa: ANN001
+    live.client.requested_while_connecting = approval("ap5", tool="list_directory")
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("sheetVisible") is True)
+    assert live.hud.property("pendingApprovals") == 1
+    await bridge.stop()
+
+
+async def test_the_same_approval_twice_is_shown_once(live, pump) -> None:  # noqa: ANN001
+    live.client.approvals = [approval("ap6", tool="list_directory")]
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("sheetVisible") is True)
+    again = ApprovalRequested(approval_id="ap6", execution_id="ex1", request_type="TOOL_EXECUTION",
+                              tool_name="something_else")
+    await live.client.stream.put(again)
+    await live.client.stream.put(Notice(text="After the repeat."))
+    await settle(pump, lambda: any(r["text"] == "After the repeat." for r in live.hud.notices.rows()))
+    assert live.hud.property("pendingApprovals") == 1
+    assert live.hud.property("approval")["label"] == "list_directory"  # what the sheet shows never changes
+    assert sum("Approval needed" in r["text"] for r in live.hud.notices.rows()) == 1
     await bridge.stop()
 
 

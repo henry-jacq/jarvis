@@ -1,8 +1,8 @@
 """The desktop's link to the engine service.
 
-Starts the service if needed (`ensure_service`), seeds the HUD with current jobs and
-pending approvals, then follows the service's event stream and republishes the typed
-events on the HUD's local bus. The panels never know the network exists.
+Starts the service if needed (`ensure_service`), opens its event stream, seeds the HUD with
+current jobs and pending approvals, then republishes the stream's typed events on the HUD's
+local bus. The panels never know the network exists.
 
 It also carries the HUD's decisions back: an `ApprovalDecision` from the confirmation
 sheet becomes a REST call, with a ConfirmToken for on-screen-only approvals. The token
@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -118,7 +118,10 @@ class DesktopApi(Protocol):
         self, execution_id: str, approval_id: str, decision: str, confirm_token: str | None = None,
         feedback: str | None = None,
     ) -> Any: ...
-    def events(self, after: str | None = None, *, reconnect: bool = True) -> Any: ...
+    def events(
+        self, after: str | None = None, *, reconnect: bool = True,
+        on_open: Callable[[], Awaitable[None]] | None = None,
+    ) -> Any: ...
     def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> Any: ...
     def usage_summary(self) -> Any: ...
     def connectors(self) -> list[Any]: ...
@@ -257,12 +260,6 @@ class ServiceBridge:
                 await asyncio.to_thread(self._ensure)
                 if self._client is None:
                     self._client = await asyncio.to_thread(self._client_factory)
-                await self._seed()
-                self._status(ServiceState.CONNECTED)
-                if self._usage_open:
-                    self._spawn(self._load_usage())
-                self._spawn(self._load_switch())
-                attempt = 0
                 await self._follow()
                 # The stream ended without an error (the service is shutting down): reconnect.
                 attempt = 1
@@ -270,12 +267,22 @@ class ServiceBridge:
                 raise
             except Exception as exc:  # noqa: BLE001  (the HUD must keep running offline)
                 log.info("Engine service unavailable: %s", _detail(exc))
-                if attempt == 0 or self._state is ServiceState.CONNECTED:
+                if self._state is ServiceState.CONNECTED:
+                    attempt = 0  # it was up until now, so the waits start over
+                if attempt == 0:
                     self._say(f"Engine offline: {_detail(exc)}", NoticeLevel.WARNING)
                 self._status(ServiceState.OFFLINE, _detail(exc))
                 attempt += 1
             delay = self._retry[min(attempt, len(self._retry)) - 1] if self._retry else 1.0
             await asyncio.sleep(delay)
+
+    async def _on_open(self) -> None:
+        """The stream is up, so whatever happens from here arrives on it: fetch what was there before."""
+        await self._seed()
+        self._status(ServiceState.CONNECTED)
+        if self._usage_open:
+            self._spawn(self._load_usage())
+        self._spawn(self._load_switch())
 
     async def _seed(self) -> None:
         """Pending approvals, recent jobs and connectors, so the HUD is right before any event arrives."""
@@ -300,8 +307,9 @@ class ServiceBridge:
     async def _follow(self) -> None:
         client = self._client
         assert client is not None
-        async for event in client.events(after=self._cursor, reconnect=False):
-            self._cursor = event.id
+        async for event in client.events(after=self._cursor, reconnect=False, on_open=self._on_open):
+            if event.replayable:  # the service can't resume after an event it didn't keep
+                self._cursor = event.id
             if not isinstance(event, ACCEPTED):
                 log.debug("Ignored %s from the service", type(event).__name__)
                 continue
