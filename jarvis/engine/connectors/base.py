@@ -183,6 +183,8 @@ class ConnectorContext:
     recent: Sequence[ResultItem] = ()
     #: Global memories by key, for local lookups such as a saved address or playlist link.
     memories: Callable[[], dict[str, str]] = dict
+    #: Tells the HUD to show this connector's new status. Safe to call from another thread.
+    status_changed: Callable[[], None] = lambda: None
     timezone: str = "Asia/Kolkata"
 
 

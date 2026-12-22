@@ -96,6 +96,11 @@ Connectors are registered in code. Loading third-party plugins waits for Phase 7
 5. **Email.**
 6. **Exit run** with the owner, results recorded here.
 
+### Progress
+
+- **Step 1, done (2026-12-22):** every caller shares one action path, and anything that spends, sends or can't be undone waits for the confirmation sheet, which shows the whole request. Private results stay out of models, chat history, MCP clients and the event replay log. The HUD has live connectors, result cards, QR codes and a switch for sending memories to Gemini. 759 tests pass.
+- **Stricter than planned:** agents can't use private or confirmation-needing actions at all, not even on Ollama, and connector actions must be named in a policy (`"*"` covers builtin tools only).
+
 Steps 1 to 3 need no accounts. Tests never change the real volume, open real apps, use the network or touch the real keyring.
 
 ## New dependencies
