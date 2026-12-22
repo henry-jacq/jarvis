@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import socket
 import threading
 from base64 import urlsafe_b64encode
 from hashlib import sha256
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from jarvis.engine.connectors import google_sign_in, registry, runtime
+from jarvis.engine.connectors import google_sign_in, loopback, registry, runtime
 from jarvis.engine.connectors.base import (
     ActionSpec,
     Connector,
@@ -132,6 +133,17 @@ def test_other_requests_are_ignored_while_waiting(desk) -> None:
     assert desk.google.requests == [] and "Waiting" in desk.status.detail
     desk.google.replies = [tokens(GRANTED)]
     answer(page, code=CODE)
+    settle(ID)
+    assert desk.status.state is ConnectorState.CONNECTED
+
+
+def test_a_silent_connection_does_not_block_the_answer(desk, monkeypatch) -> None:
+    monkeypatch.setattr(loopback._Handler, "timeout", 0.05)
+    desk.google.replies = [tokens(GRANTED)]
+    page = desk.sign_in().start()
+    address = urlsplit(page_query(page)["redirect_uri"])
+    with socket.create_connection((address.hostname, address.port), timeout=10):  # browsers open spare ones
+        assert answer(page, code=CODE).status == 200
     settle(ID)
     assert desk.status.state is ConnectorState.CONNECTED
 
