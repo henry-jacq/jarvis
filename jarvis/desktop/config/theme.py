@@ -40,6 +40,9 @@ class Colors(_Group):
     danger: Color
     scanline: Color
     particle: Color
+    #: QR codes: dark modules on a light ground in every theme, or phones can't scan them.
+    qr_dark: Color
+    qr_light: Color
 
 
 class Opacity(_Group):

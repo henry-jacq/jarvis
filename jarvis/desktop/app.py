@@ -150,7 +150,8 @@ class DesktopApp:
 
     def _build(self) -> None:
         args = self.args
-        self.bus = EventBus()
+        # No replay log here: nothing reads it, and events can carry mail and calendar text.
+        self.bus = EventBus(history_size=0)
         settings_path = _config_dir(args) / SETTINGS_FILE
         if not args.config_dir and not os.environ.get(HOME_ENV):
             _adopt_legacy_settings(settings_path)

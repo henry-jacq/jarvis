@@ -17,7 +17,9 @@ PanelPage {
         { label: qsTr("Theme"), value: Theme.name, key: "T", command: "cycle_theme" },
         { label: qsTr("Voice"), value: Hud.voiceLabel, key: "V", command: "toggle_voice" },
         { label: qsTr("Show replies"), value: Hud.showReplies ? qsTr("On") : qsTr("Off"), key: "", command: "", action: "replies" },
-        { label: qsTr("Speak replies"), value: Hud.speakReplies ? qsTr("On, while voice is on") : qsTr("Off"), key: "", command: "", action: "speech" }
+        { label: qsTr("Speak replies"), value: Hud.speakReplies ? qsTr("On, while voice is on") : qsTr("Off"), key: "", command: "", action: "speech" },
+        { label: qsTr("Send memories to Gemini"), value: Hud.memoriesLabel, key: "", command: "", action: "memories",
+          enabled: Hud.memoriesReady, note: qsTr("On the free tier, Google may use what's sent to improve its products.") }
     ]
 
     count: rows.length
@@ -28,64 +30,113 @@ PanelPage {
             Hud.command(rows[i].command)
         else if (rows[i].action === "speech")
             Hud.toggleSpeech()
+        else if (rows[i].action === "memories")
+            Hud.toggleMemories()
         else
             Hud.toggleReplies()
     }
 
-    Column {
-        id: settingsColumn
-        anchors { left: parent.left; top: parent.top }
+    Flickable {
+        id: settingsArea
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: parent.width * 0.52
-        spacing: Theme.size.spacing * 0.5
+        clip: true
+        contentWidth: width
+        contentHeight: settingsColumn.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
 
-        Repeater {
-            model: page.rows
+        // Keeps the highlighted row in view as Up and Down move it.
+        function follow() {
+            const item = rowItems.itemAt(page.currentIndex)
+            if (!item)
+                return
+            if (item.y < contentY)
+                contentY = item.y
+            else if (item.y + item.height > contentY + height)
+                contentY = item.y + item.height - height
+        }
+        Connections {
+            target: page
+            function onCurrentIndexChanged() { settingsArea.follow() }
+        }
 
-            HudCard {
-                id: row
-                required property int index
-                required property var modelData
-                width: settingsColumn.width
-                height: 48
-                highlighted: page.currentIndex === index
+        Column {
+            id: settingsColumn
+            width: Math.floor(settingsArea.width) - 1
+            spacing: 5
 
-                HudText {
-                    anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
-                    text: row.modelData.label
-                }
-                HudText {
-                    anchors { right: keyChip.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
-                    text: row.modelData.value
-                    color: Theme.color.accent_glow
-                }
-                Chip {
-                    id: keyChip
-                    visible: text !== ""
-                    anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
-                    text: row.modelData.key
-                }
-                TapHandler {
-                    onTapped: {
-                        page.currentIndex = row.index
-                        page.activate()
+            Repeater {
+                id: rowItems
+                model: page.rows
+
+                HudCard {
+                    id: row
+                    required property int index
+                    required property var modelData
+                    readonly property bool usable: modelData.enabled !== false
+                    objectName: "setting_" + (modelData.action || modelData.command)
+                    width: settingsColumn.width
+                    height: 38 + (note.visible ? note.implicitHeight + 6 : 0)
+                    highlighted: page.currentIndex === index
+
+                    Item {
+                        id: line
+                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                        height: 38
+                        opacity: row.usable ? 1 : 0.55
+
+                        HudText {
+                            anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
+                            text: row.modelData.label
+                        }
+                        HudText {
+                            objectName: "settingValue"
+                            anchors { right: keyChip.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                            text: row.modelData.value
+                            color: row.usable ? Theme.color.accent_glow : Theme.color.text_dim
+                        }
+                        Chip {
+                            id: keyChip
+                            visible: text !== ""
+                            anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                            text: row.modelData.key
+                        }
+                    }
+                    HudText {
+                        id: note
+                        objectName: "settingNote"
+                        visible: text !== ""
+                        anchors { left: parent.left; leftMargin: 16; right: parent.right; rightMargin: 16; top: line.bottom; topMargin: -4 }
+                        text: row.modelData.note || ""
+                        color: Theme.color.text_dim
+                        font.pixelSize: Theme.font.size - 2
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideNone
+                    }
+                    TapHandler {
+                        onTapped: {
+                            page.currentIndex = row.index
+                            page.activate()
+                        }
                     }
                 }
             }
-        }
 
-        HudText {
-            visible: Theme.error !== ""
-            width: settingsColumn.width
-            text: qsTr("Last theme edit not applied: %1").arg(Theme.error)
-            color: Theme.color.warning
-            font.pixelSize: Theme.font.size - 2
-            wrapMode: Text.WordWrap
-            elide: Text.ElideNone
+            HudText {
+                visible: Theme.error !== ""
+                width: settingsColumn.width
+                text: qsTr("Last theme edit not applied: %1").arg(Theme.error)
+                color: Theme.color.warning
+                font.pixelSize: Theme.font.size - 2
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+            }
         }
     }
+    ScrollMark { flick: settingsArea }
 
     HudCard {
-        anchors { left: settingsColumn.right; leftMargin: Theme.size.spacing * 1.2; right: parent.right; top: parent.top; bottom: parent.bottom }
+        anchors { left: settingsArea.right; leftMargin: Theme.size.spacing * 1.2; right: parent.right; top: parent.top; bottom: parent.bottom }
 
         HudText {
             id: keysTitle
@@ -100,7 +151,7 @@ PanelPage {
             anchors { left: parent.left; right: parent.right; top: keysTitle.bottom; margins: 14 }
             columns: 2
             columnSpacing: 16
-            rowSpacing: 5
+            rowSpacing: 3
 
             Repeater {
                 model: Hud.keyHelp.length * 2   // two cells per entry: keys, then action

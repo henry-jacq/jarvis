@@ -26,24 +26,14 @@ from jarvis.kernel.events import (
     UsageRecorded,
 )
 
+from tests.desktop.ui.helpers import items
+
 CTRL = Qt.KeyboardModifier.ControlModifier.value
 S = InputSource.MOCK
 
 
 def press(item: QQuickItem, key: Qt.Key, text: str = "", modifiers=Qt.KeyboardModifier.NoModifier) -> None:  # noqa: ANN001
     QCoreApplication.sendEvent(item, QKeyEvent(QEvent.Type.KeyPress, key, modifiers, text))
-
-
-def items(stack, name: str) -> list[QQuickItem]:  # noqa: ANN001
-    """Items named `name`, delegates included (Repeater delegates aren't QObject children)."""
-    found: list[QQuickItem] = []
-    pending = [stack.window.contentItem()]
-    while pending:
-        item = pending.pop()
-        if item.objectName() == name:
-            found.append(item)
-        pending.extend(item.childItems())
-    return found
 
 
 def find(stack, name: str) -> QQuickItem:  # noqa: ANN001

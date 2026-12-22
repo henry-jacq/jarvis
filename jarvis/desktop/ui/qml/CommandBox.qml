@@ -12,6 +12,8 @@ Item {
     // A reply that arrives while the box is closed stays up for a moment.
     property bool lingering: false
     readonly property bool shown: open || (Hud.showReplies && (lingering || Hud.replyActive))
+    // The height in use at the bottom, so the result card can sit above it.
+    readonly property real occupied: !shown ? 0 : replyLog.visible ? height - replyLog.y : open ? height - field.y : 0
 
     visible: opacity > 0
     opacity: shown ? 1 : 0
@@ -53,19 +55,21 @@ Item {
         anchors.fill: parent
         radius: Theme.radius.panel
         color: Qt.alpha(Theme.color.background, box.open ? 0.6 : 0.0)
-        TapHandler { enabled: box.open; onTapped: Hud.closeCommandBox() }
+        MouseArea { anchors.fill: parent; enabled: box.open; onClicked: Hud.closeCommandBox() }
     }
 
     HudCard {
         id: replyLog
         objectName: "replyLog"
+        floating: true
         visible: Hud.showReplies && Hud.exchangeCount > 0
         anchors {
             left: parent.left; right: parent.right; bottom: field.top
             leftMargin: Theme.size.spacing * 2; rightMargin: Theme.size.spacing * 2; bottomMargin: Theme.size.spacing * 0.5
         }
+        // A result card leaves room for the latest reply only.
         height: Math.min(lines.implicitHeight + Theme.size.spacing * 2,
-                         parent.height - field.height - Theme.size.spacing * 3)
+                         Hud.resultVisible ? 92 : parent.height - field.height - Theme.size.spacing * 3)
 
         Flickable {
             id: replies
@@ -113,22 +117,21 @@ Item {
                             elide: Text.ElideNone
                             font.pixelSize: Theme.font.size + 1
                         }
-                        Row {
-                            spacing: 8
-                            visible: exchange.fallback || exchange.outcome !== ""
-                            Chip {
-                                objectName: "fallbackTag"
-                                visible: exchange.fallback
-                                text: qsTr("FALLBACK")
-                                tone: "dim"
-                            }
-                            HudText {
-                                visible: exchange.outcome !== ""
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: exchange.outcome
-                                color: Theme.color.text_dim
-                                font.pixelSize: Theme.font.size - 1
-                            }
+                        HudText {
+                            objectName: "replyOutcome"
+                            width: parent.width
+                            visible: exchange.outcome !== ""
+                            text: exchange.outcome
+                            color: Theme.color.text_dim
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideNone
+                            font.pixelSize: Theme.font.size - 1
+                        }
+                        Chip {
+                            objectName: "fallbackTag"
+                            visible: exchange.fallback
+                            text: qsTr("FALLBACK")
+                            tone: "dim"
                         }
                         HudText {
                             objectName: "replyError"
@@ -149,6 +152,7 @@ Item {
     HudCard {
         id: field
         objectName: "commandField"
+        floating: true
         visible: box.open
         highlighted: true
         anchors {
@@ -180,9 +184,19 @@ Item {
             font.family: Theme.font.family
             font.pixelSize: Theme.font.size + 2
             maximumLength: 4000
-            Keys.onReturnPressed: if (Hud.submit(text)) text = ""
-            Keys.onEnterPressed: if (Hud.submit(text)) text = ""
+            Keys.onReturnPressed: (event) => send(event)
+            Keys.onEnterPressed: (event) => send(event)
             Keys.onEscapePressed: Hud.closeCommandBox()
+            // The result card above keeps its keys while the line is empty.
+            Keys.onUpPressed: (event) => { event.accepted = Hud.resultVisible && Hud.key(event.key, event.modifiers, event.isAutoRepeat) }
+            Keys.onDownPressed: (event) => { event.accepted = Hud.resultVisible && Hud.key(event.key, event.modifiers, event.isAutoRepeat) }
+
+            function send(event) {
+                if (text.trim() === "" && Hud.resultVisible)
+                    Hud.key(event.key, event.modifiers, event.isAutoRepeat)
+                else if (Hud.submit(text))
+                    text = ""
+            }
 
             HudText {
                 anchors { left: parent.left; verticalCenter: parent.verticalCenter }

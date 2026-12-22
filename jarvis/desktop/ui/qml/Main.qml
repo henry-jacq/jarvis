@@ -119,8 +119,17 @@ Window {
             }
 
             CommandBox {
+                id: commandBox
                 objectName: "commandBox"
                 anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: footer.top }
+            }
+
+            ResultCard {
+                objectName: "resultView"
+                anchors {
+                    left: parent.left; right: parent.right; top: header.bottom
+                    bottom: commandBox.bottom; bottomMargin: commandBox.occupied
+                }
             }
 
             ConfirmSheet {

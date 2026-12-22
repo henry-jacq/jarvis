@@ -80,7 +80,7 @@ _REPEATABLE = {
 KEY_HELP: tuple[tuple[str, str], ...] = (
     ("Space", "Wake / listen"),
     ("Ctrl + Space", "Ask Jarvis (or just start typing)"),
-    ("Esc", "Stop listening, then collapse"),
+    ("Esc", "Stop, go back, then collapse"),
     ("← →  Tab", "Switch panel"),
     ("1 – 5", "Jump to panel"),
     ("↑ ↓", "Move highlight"),

@@ -6,7 +6,16 @@ from PySide6.QtCore import Qt
 
 from jarvis.desktop.assistant import AskAccepted, AskRequested
 from jarvis.desktop.voice.events import VoiceLevel, VoiceState, VoiceStatus, VoiceTranscript
-from jarvis.kernel.events import Command, CommandEvent, InputEvent, InputKind, InputSource, Notice
+from jarvis.kernel.events import (
+    Command,
+    CommandEvent,
+    ConnectorResult,
+    InputEvent,
+    InputKind,
+    InputSource,
+    Notice,
+    ResultItem,
+)
 
 from tests.desktop.ui.test_command_box import asks, engine_only, find, reply
 
@@ -200,3 +209,45 @@ async def test_barge_in_esc_wake_and_a_new_question_stop_speech(make_stack, pump
     stack.hud.submit("next question")
     await stack.bus.drain()
     assert speech.stops == 3 and sent
+
+
+async def test_an_outcome_is_spoken_after_the_reply(make_stack, pump) -> None:  # noqa: ANN001
+    stack, _voice, speech = build(make_stack)
+    await voice_on(stack, pump)
+    sent = asks(stack)
+    stack.hud.submit("what's on today")
+    await stack.bus.drain()
+    await accept(stack, pump, sent)
+    await stack.bus.publish(reply("r1", 0, "Your day, sir. "))
+    # The engine's private outcome, and the card that carries the same line.
+    await stack.bus.publish(ConnectorResult(connector_id="calendar", action="calendar_list", title="Today",
+                                            text="Dentist at three.", items=[ResultItem(title="Dentist")], private=True))
+    await stack.bus.publish(reply("r1", 1, "", done=True, outcome="Dentist at three.", private=True))
+    await stack.bus.publish(reply("r1", 1, "", done=True, outcome="Dentist at three.", private=True))  # repeated
+    await pump(0.02)
+    assert speech.streams[-1][1:] == ("Your day, sir. ", True)
+    assert speech.said == ["Dentist at three."]  # once, after the text
+
+
+async def test_the_same_line_is_not_spoken_twice(make_stack, pump) -> None:  # noqa: ANN001
+    stack, _voice, speech = build(make_stack)
+    await voice_on(stack, pump)
+    sent = asks(stack)
+    stack.hud.submit("volume forty")
+    await stack.bus.drain()
+    await accept(stack, pump, sent)
+    await stack.bus.publish(reply("r1", 0, "Volume at 40, sir.", done=True, outcome="Volume at 40, sir."))
+    await pump(0.02)
+    assert [t for _key, t, _final in speech.streams] == ["Volume at 40, sir."] and speech.said == []
+
+
+async def test_an_approved_action_is_spoken_only_while_voice_is_on(make_stack, pump) -> None:  # noqa: ANN001
+    stack, _voice, speech = build(make_stack)
+    done = ConnectorResult(connector_id="email", action="email_send", title="Email", text="Sent, sir.",
+                           execution_id="ex1", private=True)
+    await stack.bus.publish(done)
+    assert speech.said == []
+    await voice_on(stack, pump)
+    await stack.bus.publish(done)
+    await stack.bus.publish(done.model_copy(update={"execution_id": None}))  # a reply says this one
+    assert speech.said == ["Sent, sir."]

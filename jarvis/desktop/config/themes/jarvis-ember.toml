@@ -17,6 +17,8 @@ warning      = "#FFD166"
 danger       = "#FF5C5C"
 scanline     = "#FFC890"
 particle     = "#FFD2A0"
+qr_dark      = "#1A0C03"   # QR modules: keep these two far apart so phones can scan them
+qr_light     = "#FFF8EF"
 
 [opacity]
 panel     = 0.78

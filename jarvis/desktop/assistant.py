@@ -75,6 +75,19 @@ def panel_from_outcome(outcome: str) -> str | None:
     return next((p for p in PANELS if p in words), None)
 
 
+def spoken_outcome(reply: Reply) -> str:
+    """What to say after a reply's text: its outcome, unless the text already said it."""
+    outcome = reply.outcome.strip()
+    if not outcome or reply.error or (reply.intent == SHOW_PANEL_INTENT and outcome.lower() in PANELS):
+        return ""
+    said, line = _words(reply.text), _words(outcome)
+    return "" if said[-len(line):] == line else outcome
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in (word.strip(".,:;!?…'\"").casefold() for word in text.split()) if w]
+
+
 def plain(value: Any) -> dict[str, Any]:
     """A pydantic model, a dict or a simple object as a plain dict."""
     if isinstance(value, dict):
@@ -109,6 +122,15 @@ class Reply:
     @property
     def outcome(self) -> str:
         return self.final.outcome if self.final else ""
+
+    @property
+    def private(self) -> bool:
+        return bool(self.final and self.final.private)
+
+    def forget_outcome(self) -> None:
+        """Drop a private outcome once it has been shown."""
+        if self.final is not None:
+            self.final = self.final.model_copy(update={"outcome": ""})
 
     @property
     def fallback(self) -> bool:
