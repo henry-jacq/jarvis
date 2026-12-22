@@ -9,8 +9,8 @@ Everything after `start()` returns happens on its own thread, which ends by savi
 token or by leaving a reason for `status()` to show. Connectors are built per call, so what a
 sign-in must remember between calls is kept in `_SHARED`.
 
-Google revokes per project, not per token: `disconnect()` on one connector also ends the other's
-sign-in. A sign-in that only went wrong is therefore dropped here and never revoked.
+Google revokes per project, not per token: `disconnect()` on one connector also ends the others'
+sign-ins, so theirs are forgotten too. A sign-in that only went wrong is dropped here and never revoked.
 
 Follows https://developers.google.com/identity/protocols/oauth2/native-app (read 2026-12-22).
 """
@@ -23,6 +23,7 @@ import threading
 from base64 import urlsafe_b64encode
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from enum import Enum, auto
 from hashlib import sha256
 from urllib.parse import urlencode
 
@@ -56,6 +57,18 @@ SIGN_IN_WAIT = timedelta(minutes=5)
 REFRESH_EARLY = timedelta(minutes=2)
 
 _BAD_CLIENT = frozenset({"invalid_client", "unauthorized_client", "deleted_client"})
+
+_NOT_TOLD = "Signed out here, but Google couldn't be told: see myaccount.google.com/connections"
+_ENDED_WITH_ANOTHER = "Google ended this sign-in when another Google connector was disconnected. Connect again."
+
+
+class _Revoked(Enum):
+    """What became of a sign-in we asked Google to revoke."""
+
+    NOW = auto()
+    #: It had ended before, so Google changed nothing.
+    ALREADY = auto()
+    FAILED = auto()
 
 
 class _Tokens(BaseModel):
@@ -106,6 +119,11 @@ class _Shared:
 _SHARED: dict[str, _Shared] = {}
 
 
+def _token_name(connector_id: str) -> str:
+    """The keyring entry that holds a connector's refresh token."""
+    return f"GOOGLE_{connector_id.upper()}_TOKEN"
+
+
 def _challenge(verifier: str) -> str:
     """The PKCE S256 challenge for `verifier`."""
     return urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -136,7 +154,7 @@ class GoogleSignIn:
         self._connector_id = connector_id
         self._scopes = scopes
         self._ctx = ctx
-        self._token_name = f"GOOGLE_{connector_id.upper()}_TOKEN"
+        self._token_name = _token_name(connector_id)
         self._shared = _SHARED.setdefault(connector_id, _Shared())
 
     # ── what connectors use ──────────────────────────────────────────────
@@ -194,15 +212,27 @@ class GoogleSignIn:
 
     def disconnect(self) -> None:
         """Revoke the sign-in at Google and forget it here, even if Google can't be told."""
-        problem = ""
+        outcome = _Revoked.ALREADY
         with self._shared.lock:
             self._shared.attempt = None
             token = get_secret(self._token_name)
             try:
-                if token and not self._revoke(token):
-                    problem = "Signed out here, but Google couldn't be told: see myaccount.google.com/connections"
+                if token:
+                    outcome = self._revoke(token)
             finally:
-                self._forget(problem)
+                self._forget(_NOT_TOLD if outcome is _Revoked.FAILED else "")
+        if outcome is _Revoked.NOW:
+            self._forget_others()
+
+    def _forget_others(self) -> None:
+        """Google has just ended every sign-in of the project, so the others' tokens are dead."""
+        for connector_id, shared in list(_SHARED.items()):
+            if connector_id == self._connector_id:
+                continue
+            with shared.lock:
+                if get_secret(_token_name(connector_id)):
+                    delete_secret(_token_name(connector_id))
+                    shared.access_token, shared.problem = "", _ENDED_WITH_ANOTHER
 
     # ── the sign-in thread ───────────────────────────────────────────────
 
@@ -284,11 +314,13 @@ class GoogleSignIn:
             raise ConnectorError(f"Google didn't accept {CLIENT_ID} and {CLIENT_SECRET}. Check both.")
         raise ConnectorError("Google couldn't check the sign-in. Try again in a minute.")
 
-    def _revoke(self, token: str) -> bool:
-        """Whether the sign-in is gone at Google. The token goes in the body, never in the address."""
+    def _revoke(self, token: str) -> _Revoked:
+        """Tell Google. The token goes in the body, never in the address."""
         try:
             with self._ctx.http() as http:
                 response = http.post(REVOKE_URL, data={"token": token})
         except httpx.HTTPError:
-            return False
-        return response.status_code == 200 or _refusal(response) == "invalid_token"
+            return _Revoked.FAILED
+        if response.status_code == 200:
+            return _Revoked.NOW
+        return _Revoked.ALREADY if _refusal(response) == "invalid_token" else _Revoked.FAILED

@@ -194,8 +194,14 @@ class ConnectorService:
         finally:
             RECENT.forget(connector.manifest.id)
             self._audit_requests(connector, requests)
-            self.publish_status(connector)
+            self._publish_statuses(connector.manifest.auth)
         return self.info(connector)
+
+    def _publish_statuses(self, auth: str) -> None:
+        """Every connector that signs in this way: ending one sign-in can end the others."""
+        for connector in registry.connectors():
+            if connector.manifest.auth == auth:
+                self.publish_status(connector)
 
     def publish_status(self, connector: type[Connector]) -> None:
         manifest, status = connector.manifest, self._status(connector)

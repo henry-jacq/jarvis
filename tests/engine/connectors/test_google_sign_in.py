@@ -63,13 +63,15 @@ class Desk:
         self.contacted: list[RequestLog] = []
         self.shown: list[Status] = []
 
-    def sign_in(self) -> GoogleSignIn:
-        """A fresh object each time, as the service builds one per call."""
-        ctx = ConnectorContext(
+    def context(self) -> ConnectorContext:
+        return ConnectorContext(
             http=lambda: guarded_client((TOKEN_HOST,), self.contacted.append, self.google.transport()),
             open_link=lambda url: None, now=self.clock,
             status_changed=lambda: self.shown.append(self.sign_in().status()))
-        return GoogleSignIn(ID, SCOPES, ctx)
+
+    def sign_in(self) -> GoogleSignIn:
+        """A fresh object each time, as the service builds one per call."""
+        return GoogleSignIn(ID, SCOPES, self.context())
 
     def signed_in(self) -> GoogleSignIn:
         set_secret(TOKEN, REFRESH)
@@ -307,6 +309,21 @@ def test_disconnecting_when_signed_out_contacts_nobody(desk) -> None:
     assert desk.google.requests == [] and desk.status == Status(ConnectorState.DISCONNECTED)
 
 
+@pytest.mark.parametrize(("reply", "still_there"), [
+    (httpx.Response(200), False),
+    (refused("invalid_token"), True),  # only this sign-in had ended, so Google revoked nothing
+    (httpx.ConnectError("down"), True),
+])
+def test_revoking_ends_the_other_google_sign_ins_too(desk, reply, still_there) -> None:
+    other = GoogleSignIn("letters", SCOPES, desk.context())
+    set_secret("GOOGLE_LETTERS_TOKEN", "invented-other-refresh")
+    desk.google.replies = [reply]
+    desk.signed_in().disconnect()
+    assert (get_secret("GOOGLE_LETTERS_TOKEN") is not None) is still_there
+    assert (other.status().state is ConnectorState.CONNECTED) is still_there
+    assert ("another Google connector" in other.status().detail) is not still_there
+
+
 # ── nothing leaks ────────────────────────────────────────────────────────
 
 class Agenda(Connector):
@@ -350,6 +367,18 @@ def test_the_service_audits_a_sign_in_that_ends_after_the_request(agenda, jarvis
             ("request", f"POST {TOKEN_HOST}/token → 200", True)]
         assert later.disconnect_connector(ID).state == "disconnected"
         assert later.connector_activity(ID)[0].summary == f"POST {TOKEN_HOST}/revoke → 200"
+
+
+def test_disconnecting_one_google_connector_updates_the_others_on_screen(agenda, jarvis, bus) -> None:
+    jarvis.connectors()  # the panel lists them all when it opens
+    set_secret(TOKEN, REFRESH)
+    set_secret("GOOGLE_EMAIL_TOKEN", "invented-other-refresh")
+    agenda.google.replies = [httpx.Response(200)]
+    jarvis.disconnect_connector(ID)
+    shown = {event.connector_id: event for event in bus.of(ConnectorStatus)}
+    assert shown[ID].state == shown["email"].state == "disconnected"
+    assert "another Google connector" in shown["email"].detail and shown[ID].detail == ""
+    assert "media" not in shown
 
 
 @pytest.mark.parametrize("reply", [tokens(GRANTED), refused("invalid_grant"), KeyError(CODE)])

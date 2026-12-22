@@ -67,7 +67,7 @@ Connectors are registered in code. Loading third-party plugins waits for Phase 7
 
 **Network.** `jarvis/kernel/net.py` is the only HTTP client connectors may use. It allows HTTPS to the manifest's hosts, checks every redirect, and logs host, path and status, never contents.
 
-**Sign-in.** Connect in the HUD opens Google's page in the browser; the answer returns to a temporary local address (PKCE). The refresh token goes into the OS keyring; access tokens stay in memory. Calendar and Email sign in separately, each with only its own permissions. Disconnect revokes and deletes the token.
+**Sign-in.** Connect in the HUD opens Google's page in the browser; the answer returns to a temporary local address (PKCE). The refresh token goes into the OS keyring; access tokens stay in memory. Calendar and Email sign in separately, each with only its own permissions. Disconnect revokes and deletes the token. Google ends every sign-in for a project at once, so disconnecting one of them signs the other out too, and the panel says so.
 
 **Private data stays local.** Email, calendar, file and now-playing results are marked private:
 - They're shown in the HUD, and spoken by the local voice, without going through a model.
