@@ -20,13 +20,14 @@ import itertools
 import random
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Any
+from typing import Literal
 
 from jarvis.desktop.assistant import AskAccepted, AskRequested, NewConversation, UsageRequested, UsageSnapshot
 from jarvis.desktop.connectors import (
     IST,
     ActivityLoaded,
     ActivityRequested,
+    ActivityRow,
     ConnectorDetails,
     ConnectorSettled,
     ConnectRequested,
@@ -48,6 +49,7 @@ from jarvis.kernel.events import (
     ConnectorResult,
     ConnectorState,
     ConnectorStatus,
+    Event,
     JobState,
     JobUpdate,
     Notice,
@@ -57,8 +59,10 @@ from jarvis.kernel.events import (
     UsageRecorded,
 )
 
+Tier = Literal["local", "api", "deeplink"]
+
 #: id, name, tier, state, detail, needs sign-in.
-SEED_CONNECTORS: tuple[tuple[str, str, str, ConnectorState, str, bool], ...] = (
+SEED_CONNECTORS: tuple[tuple[str, str, Tier, ConnectorState, str, bool], ...] = (
     ("mock", "Mock", "api", ConnectorState.CONNECTED, "Demo · development stand-in · press C", False),
     ("system", "System", "local", ConnectorState.CONNECTED, "Demo · volume, apps and files", False),
     ("media", "Media", "local", ConnectorState.CONNECTED, "Demo · play, pause, what's playing", False),
@@ -163,7 +167,7 @@ class MockSource:
         self._usage_calls = 0
         self._memories_on = True
         self._connector_states = {cid: state for cid, _name, _tier, state, _detail, _auth in SEED_CONNECTORS}
-        self._activity: dict[str, list[dict[str, Any]]] = {}
+        self._activity: dict[str, list[ActivityRow]] = {}
         self._subs = [
             bus.subscribe(CommandEvent, self._on_command),
             bus.subscribe(AskRequested, lambda e: self._spawn(self.reply(e))),
@@ -187,12 +191,7 @@ class MockSource:
 
     async def seed(self) -> None:
         for cid, *_rest in SEED_CONNECTORS:
-            action, title, effect = DEMO_ACTIONS[cid]
-            await self._bus.publish(ConnectorDetails(connector_id=cid, info={
-                "description": "Demo connector: made-up data, nothing leaves this PC.",
-                "hosts": DEMO_HOSTS.get(cid, []), "opens": DEMO_OPENS.get(cid, []),
-                "actions": [{"name": action, "title": title, "effect": effect, "input_schema": {}}],
-            }))
+            await self._bus.publish(self._connector_details(cid))
             await self._bus.publish(self._connector_status(cid))
         await self._bus.publish(
             JobUpdate(
@@ -220,9 +219,18 @@ class MockSource:
 
     # --- demo connectors ------------------------------------------------------------
 
+    @staticmethod
+    def _connector_details(connector_id: str) -> ConnectorDetails:
+        action, title, effect = DEMO_ACTIONS[connector_id]
+        return ConnectorDetails(connector_id=connector_id, info={
+            "description": "Demo connector: made-up data, nothing leaves this PC.",
+            "hosts": DEMO_HOSTS.get(connector_id, []), "opens": DEMO_OPENS.get(connector_id, []),
+            "actions": [{"name": action, "title": title, "effect": effect, "input_schema": {}}],
+        })
+
     def _connector_status(self, connector_id: str) -> ConnectorStatus:
         _cid, name, tier, _state, detail, auth = next(c for c in SEED_CONNECTORS if c[0] == connector_id)
-        return ConnectorStatus(connector_id=connector_id, name=name, tier=tier,  # type: ignore[arg-type]
+        return ConnectorStatus(connector_id=connector_id, name=name, tier=tier,
                                state=self._connector_states[connector_id], detail=detail, needs_sign_in=auth)
 
     def _sign_in(self, connector_id: str, state: ConnectorState) -> None:
@@ -246,25 +254,29 @@ class MockSource:
         if connector_id is None:
             return
         self._log(connector_id, DEMO_ACTIONS[connector_id][1])
-        now = self._now()
+        self._bus.emit(self._sample(connector_id, action))
+
+    def _sample(self, connector_id: str, action: str) -> Event:
+        """What the engine would send back for this connector's action."""
         if connector_id == "mock":
-            self._bus.emit(Notice(text="Demo: done, sir. Nothing happened."))
-        elif connector_id == "email":
-            self._bus.emit(ApprovalRequested(
-                approval_id=f"{DEMO_APPROVAL_PREFIX}{next(self._ids)}", execution_id=f"demo-{next(self._ids)}",
-                request_type="CONNECTOR_ACTION", tool_name=action, on_screen_only=True, title="Demo: send this email?",
-                fields=[PreviewField(label="To", value="Priya Raman <priya.raman@example.com>"),
-                        PreviewField(label="Subject", value="Friday review: venue, dashboard and the way there")],
-                body=DEMO_EMAIL_BODY, expires_at=now + timedelta(minutes=15),
-            ))
-        elif connector_id in ("redbus", "zepto", "rapido"):
+            return Notice(text="Demo: done, sir. Nothing happened.")
+        if connector_id == "email":
+            return self._sample_send(action)
+        if connector_id in ("redbus", "zepto", "rapido"):
             name = self._connector_status(connector_id).name
-            self._bus.emit(ConnectorResult(connector_id=connector_id, action=action, title=f"Demo hand-off: {name}",
-                                           link=DEMO_LINK))
-        else:
-            title, items = self._sample_rows(connector_id, now)
-            self._bus.emit(ConnectorResult(connector_id=connector_id, action=action, title=title, items=items,
-                                           private=True))
+            return ConnectorResult(connector_id=connector_id, action=action, title=f"Demo hand-off: {name}",
+                                   link=DEMO_LINK)
+        title, items = self._sample_rows(connector_id, self._now())
+        return ConnectorResult(connector_id=connector_id, action=action, title=title, items=items, private=True)
+
+    def _sample_send(self, action: str) -> ApprovalRequested:
+        return ApprovalRequested(
+            approval_id=f"{DEMO_APPROVAL_PREFIX}{next(self._ids)}", execution_id=f"demo-{next(self._ids)}",
+            request_type="CONNECTOR_ACTION", tool_name=action, on_screen_only=True, title="Demo: send this email?",
+            fields=[PreviewField(label="To", value="Priya Raman <priya.raman@example.com>"),
+                    PreviewField(label="Subject", value="Friday review: venue, dashboard and the way there")],
+            body=DEMO_EMAIL_BODY, expires_at=self._now() + timedelta(minutes=15),
+        )
 
     @staticmethod
     def _sample_rows(connector_id: str, now: datetime) -> tuple[str, list[ResultItem]]:
@@ -308,7 +320,7 @@ class MockSource:
         words = {w.strip(".,!?").lower() for w in ask.text.split()}
         panel = next((p for p in PANELS if p in words), None)
         sample = None if panel else next((DEMO_WORDS[w] for w in DEMO_WORDS if w in words), None)
-        text = DEMO_PANEL_REPLY.format(panel=panel) if panel else DEMO_SAMPLE_REPLY if sample else DEMO_REPLY
+        text = self._reply_text(panel, sample)
         seq = 0
         for i, word in enumerate(text.split(" ")):
             await self._sleep(DEMO_WORD_SECONDS)
@@ -325,6 +337,14 @@ class MockSource:
         await self._bus.publish(UsageRecorded(provider=DEMO_PROVIDER, model=DEMO_MODEL, input_tokens=len(ask.text),
                                               output_tokens=len(text)))
         await self._bus.publish(UsageSnapshot(summary=self.usage_summary()))
+
+    @staticmethod
+    def _reply_text(panel: str | None, sample: str | None) -> str:
+        if panel:
+            return DEMO_PANEL_REPLY.format(panel=panel)
+        if sample:
+            return DEMO_SAMPLE_REPLY
+        return DEMO_REPLY
 
     def usage_summary(self) -> dict[str, object]:
         """Demo usage figures: the calls made this session, at no cost."""

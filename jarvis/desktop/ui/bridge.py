@@ -11,7 +11,7 @@ import logging
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Literal, Protocol
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
@@ -34,14 +34,18 @@ from jarvis.desktop.connectors import (
     TIER_LABELS,
     ActivityLoaded,
     ActivityRequested,
+    ActivityView,
+    ApprovalView,
     ConnectorDetails,
     ConnectorSettled,
     ConnectRequested,
+    DetailsView,
     DisconnectRequested,
     MemorySwitchChange,
     MemorySwitchRequested,
     MemorySwitchState,
     PrivateNotice,
+    ResultView,
     RunActionRequested,
     activity_view,
     approval_view,
@@ -258,7 +262,7 @@ class HudBridge(QObject):
         self._live = live
         self._service = ServiceState.CONNECTING if live else ServiceState.DEMO
         self._service_detail = ""
-        self._approvals: dict[str, dict[str, object]] = {}
+        self._approvals: dict[str, ApprovalView] = {}
         self._sheet_id: str | None = None
         self._sheet_deferred = False
         self._sheet_focus = "approve"
@@ -269,15 +273,15 @@ class HudBridge(QObject):
         self._preview_seen: set[str] = set()  # previews scrolled to the end
         self._guard_until = 0.0
         # The result card, and the replies whose private outcome is still on screen.
-        self._result: dict[str, Any] | None = None
+        self._result: ResultView | None = None
         self._result_index = 0
         self._result_open = False
         self._private_replies: dict[str, Reply] = {}  # ask_id -> reply
         # The Connectors panel's detail view, and the engine's "send memories" switch.
-        self._connector_info: dict[str, dict[str, Any]] = {}
+        self._connector_info: dict[str, DetailsView] = {}
         self._connector_open = ""
         self._connector_busy: set[str] = set()
-        self._activity: list[dict[str, Any]] = []
+        self._activity: list[ActivityView] = []
         self._activity_note = ""
         self._memories_on: bool | None = None
         self._memories_busy = False
@@ -371,11 +375,20 @@ class HudBridge(QObject):
             self.zoomChanged.emit()
         self.stateChanged.emit()
         self._bus.emit(UiStateChanged(expanded=new.expanded, listening=new.listening, panel=new.panel, zoom=new.zoom))
-        opened = new.panel if new.expanded and not (old.expanded and old.panel == new.panel) else None
-        if opened == "usage":
+        self._load_opened_panel(old, new)
+        self._clear_what_was_left(old, new)
+
+    def _load_opened_panel(self, old: HudState, new: HudState) -> None:
+        """Ask the engine for what the panel that just came into view shows."""
+        if not new.expanded or (old.expanded and old.panel == new.panel):
+            return
+        if new.panel == "usage":
             self._bus.emit(UsageRequested())
-        elif opened == "settings":
+        elif new.panel == "settings":
             self._bus.emit(MemorySwitchRequested())
+
+    def _clear_what_was_left(self, old: HudState, new: HudState) -> None:
+        """Close what belonged to the last panel, and forget private text when the HUD collapses."""
         if new.panel != old.panel:
             self.closeResult()  # it would cover the panel that was asked for
             self.closeConnector()
@@ -610,7 +623,7 @@ class HudBridge(QObject):
         self._sheet_deferred = False
         if not self._state.expanded:
             self._set_state(replace(self._state, expanded=True))
-        self._say(f"Approval needed: {str(row['title'] or row['label']).rstrip('?.')}.", NoticeLevel.WARNING)
+        self._say(f"Approval needed: {(row['title'] or row['label']).rstrip('?.')}.", NoticeLevel.WARNING)
         self._refresh_sheet()
 
     def _on_approval_resolved(self, event: ApprovalResolved) -> None:
@@ -620,7 +633,7 @@ class HudBridge(QObject):
         self._expiry.pop(event.approval_id, None)
         self._preview_seen.discard(event.approval_id)
         if event.decision == "EXPIRED":
-            self._say(f"Request expired: {str(row['title'] or row['label']).rstrip('?.')}. Nothing was done.",
+            self._say(f"Request expired: {(row['title'] or row['label']).rstrip('?.')}. Nothing was done.",
                       NoticeLevel.WARNING)
         if self._sheet_id == event.approval_id:
             self._sheet_id = None
@@ -636,29 +649,41 @@ class HudBridge(QObject):
         return self._sheet_id is not None and not self._sheet_deferred
 
     def _refresh_sheet(self) -> None:
-        """Show the oldest pending approval; mint its ConfirmToken if it needs on-screen confirmation."""
-        was_id = self._sheet_id
-        if self._sheet_id not in self._approvals:
-            self._sheet_id = next(iter(self._approvals), None)
-        row = self._approvals.get(self._sheet_id or "")
-        if self._sheet_id != was_id:
-            self._sheet_busy = False
-            # Spending, messaging or irreversible: a stray Enter must not approve it.
-            self._sheet_focus = "reject" if row and (row["onScreen"] or row["hasPreview"]) else "approve"
-        shown = self._sheet_id if self._sheet_open() else None
-        if shown and self._box_open:
-            self.closeCommandBox()  # Enter must decide the sheet, not send a half-typed question
-        if shown != self._sheet_shown and row and row["onScreen"] and shown:
-            self._bus.emit(ConfirmationShown(approval_id=str(row["approvalId"])))
-        if shown and self._sheet_shown and shown != self._sheet_shown:
-            self._guard_until = time.monotonic() + SWITCH_GUARD_S
-            self._guard_timer.start()
-        self._sheet_shown = shown
+        """Bring the sheet in line with the pending approvals, and tell the QML."""
+        self._pick_approval()
+        self._present(self._sheet_id if self._sheet_open() else None)
         self._watch_expiry()
         if self._sheet_id != self._swapped_to:
             self._swapped_to = self._sheet_id
             self.approvalSwapped.emit()
         self.sheetChanged.emit()
+
+    def _pick_approval(self) -> None:
+        """Keep the current request while it is pending, then move on to the oldest."""
+        if self._sheet_id in self._approvals:
+            return
+        before, self._sheet_id = self._sheet_id, next(iter(self._approvals), None)
+        if self._sheet_id == before:
+            return
+        self._sheet_busy = False
+        # Spending, messaging or irreversible: a stray Enter must not approve it.
+        row = self._sheet_row()
+        self._sheet_focus = "reject" if row and (row["onScreen"] or row["hasPreview"]) else "approve"
+
+    def _present(self, shown: str | None) -> None:
+        """The open sheet now displays the request `shown`; None means the sheet is closed."""
+        before, self._sheet_shown = self._sheet_shown, shown
+        if shown is None:
+            return
+        if self._box_open:
+            self.closeCommandBox()  # Enter must decide the sheet, not send a half-typed question
+        if shown == before:
+            return
+        if self._approvals[shown]["onScreen"]:
+            self._bus.emit(ConfirmationShown(approval_id=shown))  # mints its ConfirmToken
+        if before is not None:
+            self._guard_until = time.monotonic() + SWITCH_GUARD_S
+            self._guard_timer.start()
 
     def _expired(self) -> bool:
         expires = self._expiry.get(self._sheet_id or "")
@@ -678,7 +703,7 @@ class HudBridge(QObject):
 
     def _approve_blocked(self) -> str:
         """Why Approve is off right now; "" when it can be pressed."""
-        row = self._approvals.get(self._sheet_id or "")
+        row = self._sheet_row()
         if row is None:
             return ""
         if self._expired():
@@ -697,7 +722,7 @@ class HudBridge(QObject):
             self._decide("APPROVED" if self._sheet_focus == "approve" else "REJECTED")
         elif event.kind is InputKind.DISMISS:
             self.dismissSheet()
-        elif event.kind in (InputKind.FOCUS_NEXT, InputKind.FOCUS_PREV) and self._sheet_row().get("hasPreview"):
+        elif event.kind in (InputKind.FOCUS_NEXT, InputKind.FOCUS_PREV) and self._sheet_has_preview():
             self.previewScroll.emit(1 if event.kind is InputKind.FOCUS_NEXT else -1)
         elif event.kind in _SHEET_FOCUS_KINDS:
             self._sheet_focus = "reject" if self._sheet_focus == "approve" else "approve"
@@ -706,12 +731,16 @@ class HudBridge(QObject):
             return False
         return True
 
-    def _sheet_row(self) -> dict[str, Any]:
-        return self._approvals.get(self._sheet_id or "", {})
+    def _sheet_row(self) -> ApprovalView | None:
+        return self._approvals.get(self._sheet_id or "")
 
-    def _decide(self, decision: str) -> None:
+    def _sheet_has_preview(self) -> bool:
         row = self._sheet_row()
-        if not row or self._sheet_busy:
+        return row is not None and row["hasPreview"]
+
+    def _decide(self, decision: Literal["APPROVED", "REJECTED"]) -> None:
+        row = self._sheet_row()
+        if row is None or self._sheet_busy:
             return
         if decision == "APPROVED" and self._approve_blocked():
             self.sheetChanged.emit()  # the sheet says why
@@ -719,54 +748,68 @@ class HudBridge(QObject):
         self._sheet_busy = True
         self.sheetChanged.emit()
         self._bus.emit(ApprovalDecision(
-            approval_id=str(row["approvalId"]),
-            execution_id=str(row["executionId"]),
-            decision=decision,  # type: ignore[arg-type]
-            on_screen_only=bool(row["onScreen"]),
-            tool_name=str(row["tool"]) or None,
+            approval_id=row["approvalId"],
+            execution_id=row["executionId"],
+            decision=decision,
+            on_screen_only=row["onScreen"],
+            tool_name=row["tool"] or None,
         ))
 
     # --- connector results ---------------------------------------------------------
 
     def _on_result(self, event: ConnectorResult) -> None:
-        if event.items or event.link:
-            self._result = result_view(event)
-            self._result_index, self._result_open = 0, False
-            self.resultChanged.emit()
-            self.resultCursorChanged.emit()
+        has_card = bool(event.items or event.link)
+        if has_card:
+            self._show_result(result_view(event))
         if event.execution_id and event.text:
             # Approved on the sheet: no assistant reply carries this line, so it is said here.
-            if not (event.items or event.link):
+            if not has_card:
                 self._tell(event.text, event.ok, event.private)
             self.speak(event.text)
         if event.connector_id == self._connector_open:
             self._bus.emit(ActivityRequested(connector_id=event.connector_id))
 
+    def _show_result(self, result: ResultView) -> None:
+        self._result, self._result_index, self._result_open = result, 0, False
+        self.resultChanged.emit()
+        self.resultCursorChanged.emit()
+
     def _result_takes(self, event: InputEvent) -> bool:
         """While a result card is up: arrows move or scroll, Enter opens a row, Esc goes back, then closes."""
         if self._result is None or not self._state.expanded or self._state.listening:
             return False
-        rows = self._result["rows"]
         if event.kind is InputKind.DISMISS:
-            if self._result_open:
-                self.closeResultRow()
-            else:
-                self.closeResult()
+            self._leave_result()
         elif event.kind is InputKind.SELECT:
-            if self._result_open:
-                self.closeResultRow()
-            elif rows:
-                self.openResultRow(self._result_index)
-        elif event.kind in (InputKind.FOCUS_NEXT, InputKind.FOCUS_PREV):
-            step = 1 if event.kind is InputKind.FOCUS_NEXT else -1
-            if self._result_open:
-                self.resultScroll.emit(step)
-            elif rows:
-                self._result_index = (self._result_index + step) % len(rows)
-                self.resultCursorChanged.emit()
+            self._toggle_result_row()
+        elif event.kind is InputKind.FOCUS_NEXT:
+            self._step_result(1)
+        elif event.kind is InputKind.FOCUS_PREV:
+            self._step_result(-1)
         else:
             return False
         return True
+
+    def _leave_result(self) -> None:
+        if self._result_open:
+            self.closeResultRow()
+        else:
+            self.closeResult()
+
+    def _toggle_result_row(self) -> None:
+        if self._result_open:
+            self.closeResultRow()
+        else:
+            self.openResultRow(self._result_index)
+
+    def _step_result(self, step: int) -> None:
+        """Scroll the open row, or move the highlight to the next one (it wraps)."""
+        rows = self._result["rows"] if self._result else []
+        if self._result_open:
+            self.resultScroll.emit(step)
+        elif rows:
+            self._result_index = (self._result_index + step) % len(rows)
+            self.resultCursorChanged.emit()
 
     def _forget_private_replies(self) -> None:
         """Take private outcomes (mail, calendar, files) off the reply list and out of memory."""
@@ -803,7 +846,7 @@ class HudBridge(QObject):
         self.closeConnector()
         return True
 
-    def _connector_detail(self) -> dict[str, Any]:
+    def _connector_detail(self) -> dict[str, object]:
         row = self.connectors.find(self._connector_open) if self._connector_open else None
         if row is None:
             return {}
@@ -1008,14 +1051,14 @@ class HudBridge(QObject):
             return
         self._connector_busy.add(self._connector_open)
         self.connectorDetailChanged.emit()
-        connected = row["connState"] == ConnectorState.CONNECTED
-        self._bus.emit((DisconnectRequested if connected else ConnectRequested)(connector_id=self._connector_open))
+        request = DisconnectRequested if row["connState"] == ConnectorState.CONNECTED else ConnectRequested
+        self._bus.emit(request(connector_id=self._connector_open))
 
     @Slot(str)
     def runAction(self, name: str) -> None:
         """Start one of the open connector's actions that needs no details."""
-        actions = self._connector_detail().get("actions", [])
-        if any(a["name"] == name and a["runnable"] for a in actions):
+        info = self._connector_info.get(self._connector_open)
+        if info and any(action["name"] == name and action["runnable"] for action in info["actions"]):
             self._bus.emit(RunActionRequested(name=name))
 
     @Slot()
@@ -1031,7 +1074,9 @@ class HudBridge(QObject):
         if self._memories_on is None:
             offline = self._service not in (ServiceState.CONNECTED, ServiceState.DEMO)
             return "Engine offline" if offline else "Unavailable"
-        return "Saving…" if self._memories_busy else ("On" if self._memories_on else "Off")
+        if self._memories_busy:
+            return "Saving…"
+        return "On" if self._memories_on else "Off"
 
     @Slot()
     def dismissSheet(self) -> None:
@@ -1184,7 +1229,7 @@ class HudBridge(QObject):
     sheetVisible = Property(bool, lambda self: self._sheet_open(), notify=sheetChanged)
     sheetFocus = Property(str, lambda self: self._sheet_focus, notify=sheetChanged)
     sheetBusy = Property(bool, lambda self: self._sheet_busy, notify=sheetChanged)
-    approval = Property("QVariantMap", lambda self: dict(self._sheet_row()), notify=approvalSwapped)
+    approval = Property("QVariantMap", lambda self: dict(self._sheet_row() or {}), notify=approvalSwapped)
     approveBlocked = Property(str, lambda self: self._approve_blocked(), notify=sheetChanged)
     sheetExpired = Property(bool, lambda self: self._expired(), notify=sheetChanged)
 

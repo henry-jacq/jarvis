@@ -9,6 +9,7 @@ import segno
 
 from jarvis.desktop.assistant import Reply, spoken_outcome
 from jarvis.desktop.connectors import (
+    QrCode,
     activity_view,
     approval_view,
     details_view,
@@ -58,7 +59,7 @@ def test_times_are_in_ist(when: datetime | None, label: str) -> None:
     assert when_label(when, NOW) == label
 
 
-def matrix_from(code: dict) -> list[list[int]]:
+def matrix_from(code: QrCode) -> list[list[int]]:
     grid = [[0] * code["size"] for _ in range(code["size"])]
     for x, y, width in code["runs"]:
         for i in range(x, x + width):
@@ -136,6 +137,6 @@ def test_the_switch_reads_the_stored_text(value: str, on: bool) -> None:
     ("That failed.", "Not sent.", {"error": "boom"}, ""),
     ("Hello.", "", {}, ""),
 ])
-def test_an_outcome_is_spoken_once(text: str, outcome: str, extra: dict, spoken: str) -> None:
+def test_an_outcome_is_spoken_once(text: str, outcome: str, extra: dict[str, str | bool], spoken: str) -> None:
     final = AssistantReply(conversation_id="c", reply_id="r", delta=text, done=True, outcome=outcome, **extra)
     assert spoken_outcome(Reply("r", chunks={0: text}, final=final)) == spoken

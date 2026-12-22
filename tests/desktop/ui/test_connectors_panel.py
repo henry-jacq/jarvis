@@ -20,6 +20,7 @@ from jarvis.kernel.events import (
     ConnectorResult,
     ConnectorState,
     ConnectorStatus,
+    Event,
     InputEvent,
     InputKind,
     InputSource,
@@ -33,9 +34,10 @@ from tests.desktop.ui.test_command_box import find
 S = InputSource.MOCK
 
 
-def status(cid: str = "calendar", state: ConnectorState = ConnectorState.DISCONNECTED, **fields) -> ConnectorStatus:  # noqa: ANN003
-    return ConnectorStatus(**{"connector_id": cid, "name": cid.title(), "tier": "api", "state": state,
-                              "needs_sign_in": True, **fields})
+def status(cid: str = "calendar", state: ConnectorState = ConnectorState.DISCONNECTED,
+           **fields: object) -> ConnectorStatus:
+    return ConnectorStatus.model_validate({"connector_id": cid, "name": cid.title(), "tier": "api", "state": state,
+                                           "needs_sign_in": True, **fields})
 
 
 def details(cid: str = "calendar") -> ConnectorDetails:
@@ -64,8 +66,8 @@ async def key(stack, pump, kind: InputKind) -> None:  # noqa: ANN001
     await pump(0.03)
 
 
-def seen(stack, *types) -> list:  # noqa: ANN001, ANN002
-    got: list = []
+def seen(stack, *types: type[Event]) -> list[Event]:  # noqa: ANN001
+    got: list[Event] = []
     for kind in types:
         stack.bus.subscribe(kind, got.append)
     return got
