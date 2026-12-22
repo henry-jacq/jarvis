@@ -19,6 +19,7 @@ import uvicorn
 from PySide6.QtCore import Qt
 from sqlalchemy.orm import Session, sessionmaker
 
+import jarvis.engine.llm.providers  # noqa: F401 - takes seconds, so load it before any timed wait
 from jarvis.client import DesktopClient, JarvisClient
 from jarvis.desktop.assistant import AskAccepted
 from jarvis.desktop.service_bridge import ServiceBridge
