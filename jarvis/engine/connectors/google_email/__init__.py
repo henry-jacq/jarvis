@@ -27,6 +27,7 @@ from jarvis.engine.connectors.base import (
     ConnectorError,
     Manifest,
     NeedsDetail,
+    NeedsSignIn,
     Preview,
     Say,
     Status,
@@ -273,7 +274,16 @@ class EmailConnector(Connector):
         except httpx.HTTPError:  # nothing has been asked of Gmail yet, so this is never "maybe sent"
             raise ConnectorError("I couldn't reach Google to check your sign-in.") from None
         with self.ctx.http() as http:
-            yield Gmail(http, token)
+            try:
+                yield Gmail(http, token)
+            except NeedsSignIn:
+                self._check_sign_in()
+
+    def _check_sign_in(self) -> None:
+        """Gmail refused the token: it expired early, or the sign-in is gone. A new token settles which."""
+        self._sign_in.discard_access_token()
+        self._sign_in.access_token()  # raises NeedsSignIn if the sign-in is gone
+        raise ConnectorError("Google didn't accept the sign-in, so nothing was done. Please ask again.")
 
 
 # ── choosing a message ───────────────────────────────────────────────────────

@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from jarvis.engine.connectors import google_email, runtime
-from jarvis.engine.connectors.base import ConnectorContext, Status
+from jarvis.engine.connectors.base import ConnectorContext, NeedsSignIn, Status
 from jarvis.kernel.events import ConnectorState
 
 ME = "owner@example.com"
@@ -135,6 +135,9 @@ class FakeSignIn:
     """Stands in for `GoogleSignIn`: always signed in unless a test says otherwise."""
 
     error: Exception | None = None
+    #: The sign-in is gone at Google, which shows once the current token is discarded.
+    revoked = False
+    discarded = 0
 
     def __init__(self, connector_id: str, scopes: tuple[str, ...], ctx: ConnectorContext) -> None:
         assert connector_id == "email" and scopes
@@ -150,6 +153,11 @@ class FakeSignIn:
             raise self.error
         return "test-access"
 
+    def discard_access_token(self) -> None:
+        FakeSignIn.discarded += 1
+        if self.revoked:
+            FakeSignIn.error = NeedsSignIn("Google no longer accepts this sign-in.")
+
     def disconnect(self) -> None:
         pass
 
@@ -157,7 +165,8 @@ class FakeSignIn:
 def install(monkeypatch: pytest.MonkeyPatch) -> FakeGmail:
     """Put a fake Gmail and a fake sign-in behind the Email connector for one test."""
     fake = FakeGmail()
-    monkeypatch.setattr(FakeSignIn, "error", None)
+    for name, value in {"error": None, "revoked": False, "discarded": 0}.items():
+        monkeypatch.setattr(FakeSignIn, name, value)
     monkeypatch.setattr(google_email, "GoogleSignIn", FakeSignIn)
     monkeypatch.setattr(runtime, "current", replace(
         runtime.current, open_link=lambda url: pytest.fail(f"opened {url}"),

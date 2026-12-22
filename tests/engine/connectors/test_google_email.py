@@ -406,7 +406,7 @@ def on(method: str, outcome: httpx.Response | Exception):
 
 
 @pytest.mark.parametrize(("status", "body", "phrase"), [
-    (401, "", "sign in"),
+    (401, "", "ask again"),
     (403, '{"error":{"status":"PERMISSION_DENIED"}}', "Gmail API is on"),
     (403, '{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}', "limiting requests"),
     (429, "", "limiting requests"),
@@ -419,6 +419,19 @@ def test_a_failed_read_says_why(jarvis, gmail, status, body, phrase) -> None:
     assert failed.status == "failed" and phrase in failed.text and len(gmail.requests) == 1
 
 
+def test_a_refused_token_is_replaced_for_the_next_request(jarvis, gmail) -> None:
+    gmail.fault = on("GET", httpx.Response(401))
+    ask(jarvis, "list")
+    gmail.fault = lambda request: None
+    assert FakeSignIn.discarded == 1 and ask(jarvis, "list").status == "done"
+
+
+def test_a_sign_in_revoked_at_google_asks_to_sign_in_again(jarvis, gmail, monkeypatch) -> None:
+    monkeypatch.setattr(FakeSignIn, "revoked", True)
+    gmail.fault = on("GET", httpx.Response(401))
+    assert "sign in first" in ask(jarvis, "list").text
+
+
 def test_a_read_that_times_out(jarvis, gmail) -> None:
     gmail.fault = on("GET", httpx.ReadTimeout("slow"))
     assert "couldn't reach Email" in ask(jarvis, "list").text
@@ -426,7 +439,7 @@ def test_a_read_that_times_out(jarvis, gmail) -> None:
 
 @pytest.mark.parametrize(("outcome", "phrase", "certain"), [
     (httpx.Response(400), "Nothing was sent", True),
-    (httpx.Response(401), "sign in", True),
+    (httpx.Response(401), "ask again", True),
     (httpx.Response(403), "Nothing was sent", True),
     (httpx.Response(429), "Nothing was sent", True),
     (httpx.ConnectError("down"), "nothing was sent", True),
