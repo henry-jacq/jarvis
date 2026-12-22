@@ -13,10 +13,13 @@ from dataclasses import dataclass
 from pydantic import JsonValue
 
 from jarvis.engine.connectors.base import ActionSpec, Connector, Manifest
+from jarvis.engine.connectors.rapido import RapidoConnector
+from jarvis.engine.connectors.redbus import RedbusConnector
+from jarvis.engine.connectors.zepto import ZeptoConnector
 from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS
 
 #: In the order the HUD shows them.
-BUILTIN: tuple[type[Connector], ...] = ()
+BUILTIN: tuple[type[Connector], ...] = (RedbusConnector, ZeptoConnector, RapidoConnector)
 
 
 @dataclass(frozen=True)

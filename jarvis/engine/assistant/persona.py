@@ -35,6 +35,8 @@ TEMPLATE_FIELDS: dict[str, frozenset[str]] = {
         "connector_not_set_up": ("connector",),
         "connector_sign_in": ("connector",),
         "connector_private": (),
+        "hand_off_filled": ("service", "what"),
+        "hand_off_empty": ("service", "what"),
         "outcome_unknown": ("reason",),
         "fallback": (),
         "cap_reached": (),

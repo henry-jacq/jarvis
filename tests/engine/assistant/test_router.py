@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from jarvis.engine.assistant import router as router_module
-from jarvis.engine.assistant.intents import INTENTS, Intent
+from jarvis.engine.assistant.intents import CONNECTOR_INTENTS, INTENTS, Intent
 from jarvis.engine.assistant.persona import get_persona
 from jarvis.engine.assistant.router import EFFECTS, Router
 from jarvis.engine.models.jobs import Schedule
@@ -27,8 +27,9 @@ def line(template: str, /, **values) -> str:
 
 
 def test_every_intent_has_an_effect_and_a_handler() -> None:
-    assert set(EFFECTS) == set(INTENTS)
-    assert all(hasattr(Router, "_" + name.replace(".", "_")) for name in INTENTS)
+    own = set(INTENTS) - set(CONNECTOR_INTENTS)  # a connector's manifest declares its effect
+    assert set(EFFECTS) == own
+    assert all(hasattr(Router, "_" + name.replace(".", "_")) for name in own)
 
 
 def test_chat_only_replies_and_unknown_asks_again(jarvis) -> None:
