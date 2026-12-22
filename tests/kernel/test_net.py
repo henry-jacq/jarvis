@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 
@@ -14,7 +16,8 @@ def client(handler, log=None, hosts=HOSTS):
     return guarded_client(hosts, log.append if log is not None else None, httpx.MockTransport(handler))
 
 
-def test_listed_hosts_work_and_the_log_holds_no_contents() -> None:
+def test_listed_hosts_work_and_the_log_holds_no_contents(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
     log: list = []
     http = client(lambda request: httpx.Response(200, json={"ok": True}), log)
     http.post("https://API.example.com./v1/send?token=secret", json={"body": "private"},
@@ -23,6 +26,7 @@ def test_listed_hosts_work_and_the_log_holds_no_contents() -> None:
     assert (entry.method, entry.host, entry.path, entry.status, entry.ok) == (
         "POST", "api.example.com", "/v1/send", 200, True)
     assert "secret" not in repr(entry) and "private" not in repr(entry)
+    assert "secret" not in caplog.text and "private" not in caplog.text
 
 
 @pytest.mark.parametrize("url", [

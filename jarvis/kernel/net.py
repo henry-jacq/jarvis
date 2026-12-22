@@ -10,6 +10,7 @@ headers and bodies are left out because they can hold private data.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -18,6 +19,9 @@ from urllib.parse import urlsplit
 import httpx
 
 DEFAULT_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+
+# At INFO, httpx logs every URL whole, and a query can be a private search. `on_request` is the log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class HostNotAllowed(PermissionError):

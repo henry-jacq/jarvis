@@ -108,9 +108,57 @@ intent = "system.status"
 
 [[utterance]]
 text = "Send an email to Priya saying I'll be late"
-intent = "connector.request"
-entities = { connector = "email", request = "Tell Priya I'll be late" }
-check = { connector = "mail" }
+intent = "email.send"
+entities = { to = ["Priya"], subject = "Running late", body = "I'll be late." }
+check = { to = "priya", body = "late" }
+
+[[utterance]]
+text = "Email rahul@example.com and Mina that the meeting has moved to 4"
+intent = "email.send"
+entities = { to = ["rahul@example.com", "Mina"], subject = "Meeting moved to 4", body = "The meeting has moved to 4." }
+check = { to = "rahul@example.com", body = "4" }
+
+[[utterance]]
+text = "Any new emails?"
+intent = "email.list"
+entities = { unread = true }
+check = { unread = "true" }
+
+[[utterance]]
+text = "Show me my last five emails"
+intent = "email.list"
+entities = { count = 5 }
+check = { count = "5" }
+
+[[utterance]]
+text = "Find the invoice Amazon mailed me last month"
+intent = "email.search"
+entities = { query = "from:amazon invoice" }
+check = { query = "invoice" }
+
+[[utterance]]
+text = "Read me the second email"
+intent = "email.show"
+entities = { number = 2 }
+check = { number = "2" }
+
+[[utterance]]
+text = "Open the latest mail from Priya"
+intent = "email.show"
+entities = { sender = "Priya" }
+check = { sender = "priya" }
+
+[[utterance]]
+text = "Reply to Priya's email saying that works for me"
+intent = "email.reply"
+entities = { sender = "Priya", body = "That works for me." }
+check = { sender = "priya", body = "works for me" }
+
+[[utterance]]
+text = "Answer the first email: thanks, I'll look at it tonight"
+intent = "email.reply"
+entities = { number = 1, body = "Thanks, I'll look at it tonight." }
+check = { number = "1", body = "tonight" }
 
 [[utterance]]
 text = "Order me a biryani on Swiggy"

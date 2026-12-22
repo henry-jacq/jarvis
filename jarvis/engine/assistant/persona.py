@@ -71,6 +71,10 @@ TEMPLATE_FIELDS: dict[str, frozenset[str]] = {
         "files_none": (),
         "files_unfinished": ("count",),
         "files_which": ("count",),
+        "email_none": (),
+        "email_listed": ("count", "sender", "subject"),
+        "email_shown": ("sender", "subject"),
+        "email_sent": ("recipients",),
     }.items()
 }
 

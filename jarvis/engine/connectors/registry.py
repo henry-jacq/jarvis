@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pydantic import JsonValue
 
 from jarvis.engine.connectors.base import ActionSpec, Connector, Manifest
+from jarvis.engine.connectors.google_email import EmailConnector
 from jarvis.engine.connectors.media import MediaConnector
 from jarvis.engine.connectors.rapido import RapidoConnector
 from jarvis.engine.connectors.redbus import RedbusConnector
@@ -24,6 +25,7 @@ from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS
 BUILTIN: tuple[type[Connector], ...] = (
     SystemConnector,
     MediaConnector,
+    EmailConnector,
     RedbusConnector,
     ZeptoConnector,
     RapidoConnector,

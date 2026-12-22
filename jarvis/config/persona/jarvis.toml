@@ -66,3 +66,7 @@ files_found = "{count} found, {address}; the latest is on top."               # 
 files_none = "Nothing by that name in Documents, Downloads or Desktop, {address}."  # —
 files_unfinished = "{count} so far, {address}; there was too much to search in full."  # count
 files_which = "{count} files fit that, {address}. Which one?"                 # count
+email_none = "No mail to show, {address}."                                    # —
+email_listed = "{count} to show, {address}. The newest is from {sender}: {subject}"  # count, sender, subject
+email_shown = "From {sender}, {address}: {subject}"                           # sender, subject
+email_sent = "Sent to {recipients}, {address}."                               # recipients
