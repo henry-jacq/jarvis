@@ -216,7 +216,7 @@ async def test_an_expired_send_never_runs(desk: Desk, pump: Pump) -> None:
     with desk.sessions() as db:
         db.query(ExecutionApprovalRequest).update({"expires_at": datetime.now(UTC) - timedelta(minutes=1)})
         db.commit()
-        assert Jarvis(db).expire_approvals() == 1  # the service's scheduler does this
+        Jarvis(db).expire_approvals()  # the scheduler does this, unless the sheet's token request got there first
     await eventually(pump, lambda: desk.said("Request expired: Send this letter. Nothing was done."))
     assert desk.hud.property("sheetVisible") is False
     approve_again(desk, shown)
