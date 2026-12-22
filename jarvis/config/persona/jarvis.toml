@@ -52,3 +52,7 @@ memory_not_found = "Nothing to forget under {key}, {address}."                # 
 approvals_none = "Nothing waiting for approval, {address}."                   # —
 approvals_listed = "{count} waiting for approval, {address}: {summary}."      # count, summary
 status = "{agents} agents, {jobs} jobs with {pending} pending, {approvals} approvals waiting, {routines} routines active."  # agents, jobs, pending, approvals, routines
+email_none = "No mail to show, {address}."                                    # —
+email_listed = "{count} to show, {address}. The newest is from {sender}: {subject}"  # count, sender, subject
+email_shown = "From {sender}, {address}: {subject}"                           # sender, subject
+email_sent = "Sent to {recipients}, {address}."                               # recipients
