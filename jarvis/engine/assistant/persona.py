@@ -57,6 +57,11 @@ TEMPLATE_FIELDS: dict[str, frozenset[str]] = {
         "approvals_none": (),
         "approvals_listed": ("count", "summary"),
         "status": ("agents", "jobs", "pending", "approvals", "routines"),
+        "calendar_listed": ("events", "when", "summary"),
+        "calendar_none": ("when",),
+        "calendar_free": ("when", "summary"),
+        "calendar_full": ("length", "when"),
+        "calendar_added": ("title", "when"),
     }.items()
 }
 

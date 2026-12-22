@@ -13,10 +13,11 @@ from dataclasses import dataclass
 from pydantic import JsonValue
 
 from jarvis.engine.connectors.base import ActionSpec, Connector, Manifest
+from jarvis.engine.connectors.google_calendar import GoogleCalendarConnector
 from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS
 
 #: In the order the HUD shows them.
-BUILTIN: tuple[type[Connector], ...] = ()
+BUILTIN: tuple[type[Connector], ...] = (GoogleCalendarConnector,)
 
 
 @dataclass(frozen=True)

@@ -62,8 +62,8 @@ def test_a_waiting_action_carries_its_preview_and_expiry(client) -> None:
 
 
 def test_mcp_gets_neither_private_results_nor_what_will_be_sent(client) -> None:
-    listed = json.loads(handle_tool_call("jarvis_list_connectors", {}))
-    assert {a["name"]: a["needs_confirmation"] for a in listed[0]["actions"]}["mock_buy"] is True
+    [mock] = [c for c in json.loads(handle_tool_call("jarvis_list_connectors", {})) if c["id"] == "mock"]
+    assert {a["name"]: a["needs_confirmation"] for a in mock["actions"]}["mock_buy"] is True
     answers = [
         handle_tool_call("jarvis_run_connector_action", {"name": "mock_list"}),
         handle_tool_call("jarvis_run_connector_action", {"name": "mock_send", "args": SEND}),
