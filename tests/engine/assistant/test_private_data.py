@@ -10,6 +10,7 @@ from jarvis.engine.assistant import service
 from jarvis.engine.connectors import registry
 from jarvis.engine.connectors.base import ActionResult, Say
 from jarvis.engine.connectors.mock import MockConnector
+from jarvis.engine.memory.sharing import memories_may_be_sent
 from jarvis.engine.models.conversations import Message
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
 from jarvis.engine.schemas.setting import AppSettingCreate
@@ -73,6 +74,13 @@ def test_saved_memories_stay_home_when_the_switch_is_off(jarvis, bus) -> None:
     jarvis.set_setting(AppSettingCreate(key="assistant.send_memories", value="false", data_type="boolean"))
     say(jarvis, bus, "Hello again")
     assert MARKER not in scripted.PROMPTS[-1]
+
+
+@pytest.mark.parametrize(("value", "sent"), [("TRUE", True), (" yes ", True), ("1", True), ("off", False),
+                                             ("FALSE", False), ("No", False), ("", False)])
+def test_only_a_clear_yes_lets_memories_out(jarvis, value, sent) -> None:
+    jarvis.set_setting(AppSettingCreate(key="assistant.send_memories", value=value))  # saved by hand, as a string
+    assert memories_may_be_sent(jarvis.db) is sent
 
 
 def test_the_switch_covers_agents_on_cloud_models(jarvis, bus) -> None:
