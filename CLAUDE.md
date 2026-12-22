@@ -29,6 +29,7 @@ The owner wants a single codebase: do not split parts of it into sub-projects wi
   - Persona text: `jarvis/config/persona/jarvis.toml` (override: `JARVIS_HOME/persona.toml`).
   - Real-model intent suite: `uv run pytest -m live_llm`.
 - `uv run jarvis secrets set|list|import|delete`: API keys in the OS keyring. Read secrets with `jarvis.kernel.secrets.get_secret`, never from `Settings` or `os.environ`.
+- `uv run jarvis connectors list|run <action> key=value`: list connectors or run one action. A new connector goes in `jarvis/engine/connectors/<name>/` and in `BUILTIN` (`registry.py`). It touches the outside world only through its `ConnectorContext`, so tests can replace it.
 - `uv run jarvis worker`, `uv run jarvis admin ...`.
 - User data lives in `JARVIS_HOME` (default `%LOCALAPPDATA%\Jarvis`): `jarvis.db` (SQLite, the default), `jarvis.toml`, `desktop.json`. MySQL is opt-in via `DATABASE_URL`.
 - `uv run python scripts/build_shaders.py`: recompile `jarvis/desktop/ui/shaders/*.frag` to `.qsb` after editing a shader.
@@ -42,7 +43,7 @@ Read these before changing anything in `jarvis/desktop/` or the assistant featur
 - `docs/holodesk/PLAN.md`: the full implementation plan (stack, architecture, data flow, roadmap, risks, open questions).
 
 ### Working rules
-- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` is done. Phase 2 (gestures) plan `docs/holodesk/PHASE2.md` approved 2026-12-19; code done, webcam steps 3 and 4 **deferred until the owner's webcam is fixed** (return to them then). Phase 3 (voice and LLM core) plan `docs/holodesk/PHASE3.md` approved 2026-12-21; code done, with the mic session and the Ollama fallback check pending on the owner. Phase 4 (connectors) plan `docs/holodesk/PHASE4.md` approved 2026-12-22 and in progress; ask before Phase 5.
+- **Plan first.** Do not write production code for a phase until the owner approves the plan for it. Current status: plan approved 2026-12-18; Phase 1 (UI shell only) built 2026-12-19 and awaiting the owner's review. The architecture upgrade in `docs/ARCHITECTURE.md` is done. Phase 2 (gestures) plan `docs/holodesk/PHASE2.md` approved 2026-12-19; code done, webcam steps 3 and 4 **deferred until the owner's webcam is fixed** (return to them then). Phase 3 (voice and LLM core) plan `docs/holodesk/PHASE3.md` approved 2026-12-21; code done, with the mic session and the Ollama fallback check pending on the owner. Phase 4 (connectors) plan `docs/holodesk/PHASE4.md` approved 2026-12-22; code for steps 1 to 5 done, with step 6 (Google setup and the live checklist in PHASE4.md) pending on the owner; ask before Phase 5.
 - Build one phase at a time; each phase must end runnable and demo-able, with the exit criteria in PLAN.md.
 - Primary target: Windows 11. Python 3.12, `uv` with a hashed lockfile.
 - Desktop code (UI, gesture/voice/keyboard input, themes) lives in `jarvis/desktop/`; connectors, jobs, LLM and memory belong in `jarvis/engine/`; shared events and the bus in `jarvis/kernel/`. Each layer testable alone.

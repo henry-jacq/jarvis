@@ -2,7 +2,7 @@
 
 > **A Secure, Context-Aware Agent Runtime & Orchestration Platform**
 
-Jarvis is a self-hosted agent control plane designed to run AI agents securely while keeping persistent state outside the agents themselves. It integrates natively with **Claude Desktop** via the Model Context Protocol (MCP), exposing the entire control plane as 38 callable tools.
+Jarvis is a self-hosted agent control plane designed to run AI agents securely while keeping persistent state outside the agents themselves. It integrates natively with **Claude Desktop** via the Model Context Protocol (MCP), exposing the entire control plane as 40 callable tools.
 
 The same codebase holds the **Jarvis desktop app** (`jarvis desktop`), a holographic HUD called Holodesk; see [Jarvis Desktop](#-jarvis-desktop-holodesk-hud). Everything is one Python package, `jarvis`, with one command:
 
@@ -18,6 +18,10 @@ jarvis/
 ```
 
 The target architecture, and the steps toward it, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## Changelog
+
+- **2026-12-22:** Added connectors for apps, files, music, calendar, email and hand-offs.
 
 ---
 
@@ -170,7 +174,7 @@ Then reference it from `llm_providers.json` with `"type": "my-api"`. The module 
 
 ## 🔌 Claude Desktop Integration (MCP)
 
-Jarvis includes a native **Model Context Protocol (MCP)** server (`jarvis mcp`, in `jarvis/mcp/`) that gives **Claude Desktop** full control of the entire Jarvis platform through 38 tools — no separate server process required.
+Jarvis includes a native **Model Context Protocol (MCP)** server (`jarvis mcp`, in `jarvis/mcp/`) that gives **Claude Desktop** full control of the entire Jarvis platform through 40 tools — no separate server process required.
 
 ### Setup
 
@@ -191,7 +195,7 @@ Reload Claude Desktop — Jarvis tools appear automatically.
 
 > Older configs that run `python.exe mcp_server.py` keep working: `mcp_server.py` is now a small shim for `jarvis mcp`. Point them at `.venv\Scripts\python.exe` (not the retired `venv\`) after running `uv sync`.
 
-### MCP Tool Reference (38 tools)
+### MCP Tool Reference (40 tools)
 
 | Group | Tools |
 |---|---|
@@ -209,6 +213,7 @@ Reload Claude Desktop — Jarvis tools appear automatically.
 | 🖥 **Workers** | `jarvis_list_workers` — PIDs, heartbeat age, uptime, CRASHED detection |
 | ⚙️ **Settings** | `jarvis_list_settings`, `jarvis_set_setting` |
 | 🛡️ **Security & Audit** | `jarvis_query_audit_logs` |
+| 🔌 **Connectors** | `jarvis_list_connectors`, `jarvis_run_connector_action` — private actions are refused, and anything with an effect waits for the desktop |
 
 > \* `jarvis_submit_background_job` auto-spawns a worker subprocess if none are alive, then returns `worker_spawned: true` and the new PID.
 
@@ -250,13 +255,34 @@ MEMORY: {"scope": "project", "key": "db_engine", "content": "Uses MySQL 8", "imp
 
 The Jarvis desktop app is the assistant you see and talk to: a holographic HUD (Holodesk) with hand-gesture and offline voice control, a provider-agnostic LLM core and connectors for everyday apps. Windows 11 first. The brief, owner decisions and phased plan are in [`docs/holodesk/`](docs/holodesk/).
 
-**Status:** Phase 1 (UI shell) built, and the HUD is a client of the engine service. It starts `jarvis serve` if needed, shows real jobs, notices and pending approvals, and opens a confirmation sheet for each approval. Approvals for tools that spend money, send a message or can't be undone are marked ON-SCREEN ONLY and can only be approved here, with a single-use ConfirmToken. No camera or microphone is used yet.
+**Status:** the HUD, assistant, voice, hand gestures and connectors are built. Gestures, voice and the connectors still need their first run with a real webcam, microphone and accounts. The camera and microphone stay off until you turn them on.
+
+The HUD is a client of the engine service and starts `jarvis serve` if needed. It shows real jobs, notices and pending approvals, and opens a confirmation sheet for each approval. Approvals for actions that spend money, send a message or can't be undone are marked ON-SCREEN ONLY and can only be approved here, with a single-use ConfirmToken.
 
 ```bash
 uv run jarvis desktop            # the orb appears bottom-right; click it or press Space
 uv run jarvis desktop --demo     # offline mock data, no service needed
 uv run jarvis desktop --help     # --theme, --on-top, --opaque, --mic, --expanded, --demo, --benchmark
 ```
+
+### Connectors
+
+| Connector | What you can ask for | Needs |
+|---|---|---|
+| System | Volume, open an app, find or open a file | Nothing |
+| Media | Play, pause, skip, what's playing, open a saved playlist | A music player |
+| Calendar | What's on, free time, add an event | Google sign-in |
+| Email | List, search and show mail, send, reply | Google sign-in |
+| redBus, Zepto, Rapido | Open the site, or a QR code for your phone | Nothing: you book and pay there |
+
+Adding an event and sending mail always wait for the confirmation sheet. Mail, calendar and file results stay on your PC and never go to a cloud model.
+
+```bash
+uv run jarvis connectors list                      # every connector and its actions
+uv run jarvis connectors run system_volume level=40
+```
+
+To set up Google, follow [Setting up Google](docs/holodesk/PHASE4.md#setting-up-google-once-about-ten-minutes).
 
 ### Using the HUD
 

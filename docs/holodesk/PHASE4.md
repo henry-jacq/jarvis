@@ -4,6 +4,11 @@ Status: **approved by the owner on 2026-12-22**, with its order and new dependen
 
 Still open from earlier phases, and not blocked by this one: the webcam session (Phase 2), the mic session and the Ollama fallback check (Phase 3).
 
+## Changelog
+
+- **2026-12-22:** Steps 1 to 5 are built. Added the Google setup steps and the owner's checklist.
+- **2026-12-22:** Plan approved.
+
 ## Goal and exit criteria
 
 Jarvis can do things outside itself: change the volume, open an app, control music, read and add calendar events, read and send email, and hand you over to redBus, Zepto or Rapido.
@@ -98,7 +103,12 @@ Connectors are registered in code. Loading third-party plugins waits for Phase 7
 
 ### Progress
 
-- **Step 1, done (2026-12-22):** every caller shares one action path, and anything that spends, sends or can't be undone waits for the confirmation sheet, which shows the whole request. Private results stay out of models, chat history, MCP clients and the event replay log. The HUD has live connectors, result cards, QR codes and a switch for sending memories to Gemini. 759 tests pass.
+- **Step 1, done (2026-12-22):** every caller shares one action path, and anything that spends, sends or can't be undone waits for the confirmation sheet, which shows the whole request. Private results stay out of models, chat history, MCP clients and the event replay log. The HUD has live connectors, result cards, QR codes and a switch for sending memories to Gemini. 
+- **Step 2, done (2026-12-22):** System sets the volume, opens installed apps and finds and opens files. Media controls whichever player is running and opens saved playlist links. Files that could run something (programs, scripts, old Office formats, HTML, archives) are never opened.
+- **Step 3, done (2026-12-22):** redBus opens with the route and date filled in for 32 cities; other places open the home page. Zepto and Rapido open their home pages. The redBus link format comes from search results and hasn't been tried on the real site.
+- **Step 4, done (2026-12-22):** Google sign-in, then listing events, finding free time and adding an event after confirmation. Main calendar only, up to 31 days at a time.
+- **Step 5, done (2026-12-22):** listing, searching and showing mail; sending and replying after confirmation. A send is tried once and never repeated.
+- **Not checked yet:** everything above was tested against pretend services only. Step 6 is the first run with real accounts, players and sites.
 - **Stricter than planned:** agents can't use private or confirmation-needing actions at all, not even on Ollama, and connector actions must be named in a policy (`"*"` covers builtin tools only).
 
 Steps 1 to 3 need no accounts. Tests never change the real volume, open real apps, use the network or touch the real keyring.
@@ -112,9 +122,50 @@ All resolve on Python 3.12 for Windows (checked, not installed) and would be Win
 
 Google is called directly over HTTPS, so its large client library isn't needed.
 
-## Needs from the owner
+## Setting up Google (once, about ten minutes)
 
-Before step 4, the owner creates a free Google Cloud project in Personal mode; the step will come with exact instructions.
+Based on Google's setup pages as of 2026-12-22. Button names may differ slightly.
+
+1. Open <https://console.cloud.google.com/auth/overview/personal> with the Google account Jarvis should use, and let it create a **new** project. Personal mode can't be added to a project later.
+2. Choose **Desktop app** as the application type and accept the terms.
+3. Copy the **client ID** and **client secret** before closing the page. Google never shows the secret again.
+4. In the project's API Library, enable **Google Calendar API** and **Gmail API**.
+5. Save both values in the Windows keyring. Each command asks for its value:
+
+   ```powershell
+   uv run jarvis secrets set GOOGLE_CLIENT_ID
+   uv run jarvis secrets set GOOGLE_CLIENT_SECRET
+   ```
+
+6. In the HUD, open **Connectors**, choose **Calendar**, then **Connect**, and finish in the browser within five minutes. Tick every permission box. Do the same for **Email**.
+
+A sign-in unused for six months stops working, and changing the Google password ends the Email one. Connect again if that happens.
+
+## Step 6: the owner's checklist
+
+Say or type each line, and note what went wrong, if anything.
+
+**No account needed**
+
+- [ ] Start music in any player, then: "pause the music", "play", "skip this song", "what song is this?"
+- [ ] "Remember that my focus playlist is" and paste its link. Then "put on my focus playlist". Does it play, or only open?
+- [ ] "Set the volume to 40", then "mute".
+- [ ] Open one ordinary app and one app from the Microsoft Store.
+- [ ] Find a file in Documents, then open it.
+- [ ] "Find me a bus from Chennai to Madurai on Friday". Are the route and date right?
+- [ ] A bus from a small town. It should open redBus's home page.
+- [ ] Open `https://www.zepto.com/search?query=milk` in a browser. If it shows milk, Jarvis can search Zepto for you instead of opening the home page.
+- [ ] "Get milk from Zepto" and "get me a Rapido". Does the QR code open on your phone?
+
+**After Google is set up**
+
+- [ ] "What's on my calendar today?" and "when am I free tomorrow?"
+- [ ] Add an event. Check that the sheet shows the right date, time and length, then check Google Calendar.
+- [ ] "Any new emails?", then open one with pictures and formatting.
+- [ ] Send a mail to yourself. Reject the first request and approve the second; only one should arrive.
+- [ ] Reply to someone who uses Outlook, and check that it lands in the same thread.
+- [ ] Email a name that matches two people. Jarvis should ask which one.
+- [ ] Disconnect Email. Calendar should also show as signed out.
 
 ## Not in this phase
 
