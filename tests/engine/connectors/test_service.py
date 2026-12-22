@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -177,8 +178,9 @@ def test_a_slip_after_sending_still_reads_as_done(jarvis, bus, mock, monkeypatch
 
 def test_links_and_hosts_outside_the_manifest_are_blocked(jarvis, mock, monkeypatch) -> None:
     opened: list[str] = []
-    monkeypatch.setattr(runtime, "current", runtime.Runtime(
-        open_link=opened.append, transport=lambda: httpx.MockTransport(lambda request: httpx.Response(204))))
+    monkeypatch.setattr(runtime, "current", replace(
+        runtime.current, open_link=opened.append,
+        transport=lambda: httpx.MockTransport(lambda request: httpx.Response(204))))
 
     def elsewhere(self, action, args):
         self.ctx.http().get("https://api.example.com/v1/ok?q=private")

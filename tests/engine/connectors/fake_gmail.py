@@ -8,6 +8,7 @@ import email.policy
 import json
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from email.message import EmailMessage
 
@@ -158,7 +159,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> FakeGmail:
     fake = FakeGmail()
     monkeypatch.setattr(FakeSignIn, "error", None)
     monkeypatch.setattr(google_email, "GoogleSignIn", FakeSignIn)
-    monkeypatch.setattr(runtime, "current", runtime.Runtime(
-        open_link=lambda url: pytest.fail(f"opened {url}"),
+    monkeypatch.setattr(runtime, "current", replace(
+        runtime.current, open_link=lambda url: pytest.fail(f"opened {url}"),
         transport=lambda: httpx.MockTransport(fake), now=lambda: NOW))
     return fake

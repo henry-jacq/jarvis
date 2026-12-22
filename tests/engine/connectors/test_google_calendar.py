@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -79,8 +80,8 @@ class Desk:
 def desk(jarvis, bus, monkeypatch):
     with signed_out(monkeypatch):
         desk = Desk(jarvis, bus)
-        monkeypatch.setattr(runtime, "current", runtime.Runtime(
-            open_link=lambda url: None, transport=desk.google.transport, now=desk.clock))
+        monkeypatch.setattr(runtime, "current", replace(
+            runtime.current, open_link=lambda url: None, transport=desk.google.transport, now=desk.clock))
         yield desk
 
 

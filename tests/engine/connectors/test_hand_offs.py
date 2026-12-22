@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from urllib.parse import parse_qs, urlsplit
 
@@ -30,7 +31,7 @@ ODD_WORDS = [
 @pytest.fixture
 def opened(monkeypatch) -> list[str]:
     links: list[str] = []
-    monkeypatch.setattr(runtime, "current", runtime.Runtime(open_link=links.append, now=lambda: NOW))
+    monkeypatch.setattr(runtime, "current", replace(runtime.current, open_link=links.append, now=lambda: NOW))
     return links
 
 
@@ -157,6 +158,6 @@ def test_a_browser_that_does_not_open_is_reported(jarvis, monkeypatch, name) -> 
     def broken(_url: str) -> None:
         raise OSError("no browser is available")
 
-    monkeypatch.setattr(runtime, "current", runtime.Runtime(open_link=broken, now=lambda: NOW))
+    monkeypatch.setattr(runtime, "current", replace(runtime.current, open_link=broken, now=lambda: NOW))
     failed = jarvis.run_connector_action(name, {})
     assert failed.status == "failed" and "is open" not in failed.text

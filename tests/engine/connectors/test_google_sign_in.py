@@ -6,6 +6,7 @@ import logging
 import socket
 import threading
 from base64 import urlsafe_b64encode
+from dataclasses import replace
 from hashlib import sha256
 from urllib.parse import urlsplit
 
@@ -329,8 +330,8 @@ class Agenda(Connector):
 
 @pytest.fixture
 def agenda(desk, monkeypatch):
-    monkeypatch.setattr(runtime, "current", runtime.Runtime(
-        open_link=lambda url: None, transport=desk.google.transport, now=desk.clock))
+    monkeypatch.setattr(runtime, "current", replace(
+        runtime.current, open_link=lambda url: None, transport=desk.google.transport, now=desk.clock))
     with registry.registered(Agenda):
         yield desk
 
