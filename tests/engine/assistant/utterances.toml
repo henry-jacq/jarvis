@@ -147,5 +147,41 @@ entities = { key = "focus_playlist", content = "https://open.spotify.com/playlis
 check = { key = "playlist", content = "https://open.spotify.com/playlist/37i9dQ" }
 
 [[utterance]]
+text = "Find me a bus from Chennai to Madurai"
+intent = "travel.bus"
+entities = { origin = "Chennai", destination = "Madurai" }
+check = { origin = "chennai", destination = "madurai" }
+
+[[utterance]]
+text = "Check redBus for Bangalore to Goa on the 14th of January"
+intent = "travel.bus"
+entities = { origin = "Bangalore", destination = "Goa", travel_date = "2027-01-14" }
+check = { origin = "ng", destination = "goa", travel_date = "-01-14" }
+
+[[utterance]]
+text = "Get milk and eggs from Zepto"
+intent = "shopping.groceries"
+entities = { item = "milk and eggs" }
+check = { item = "milk" }
+
+[[utterance]]
+text = "We're out of toothpaste, order some"
+intent = "shopping.groceries"
+entities = { item = "toothpaste" }
+check = { item = "toothpaste" }
+
+[[utterance]]
+text = "Get me a Rapido to Chennai Central"
+intent = "travel.ride"
+entities = { drop = "Chennai Central" }
+check = { drop = "central" }
+
+[[utterance]]
+text = "I need an auto from Guindy to T Nagar"
+intent = "travel.ride"
+entities = { pickup = "Guindy", drop = "T Nagar" }
+check = { pickup = "guindy", drop = "nagar" }
+
+[[utterance]]
 text = "blorp fizzle wug"
 intent = "unknown"

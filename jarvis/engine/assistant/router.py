@@ -56,7 +56,7 @@ EFFECTS: dict[str, str] = {
     "memory.forget": "none",  # undoable: acts, then confirms in one line
     "approval.list": "none",
     "system.status": "none",
-    "connector.request": "none",  # no connectors yet: only says so
+    "connector.request": "none",  # a service no connector covers: only says so
     "unknown": "none",
 }
 
