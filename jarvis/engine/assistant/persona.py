@@ -64,6 +64,13 @@ TEMPLATE_FIELDS: dict[str, frozenset[str]] = {
         "media_untitled": ("app",),
         "media_nothing": (),
         "media_playlist_open": (),
+        "volume_level": ("level",),
+        "volume_muted": ("level",),
+        "opening": ("name",),
+        "files_found": ("count",),
+        "files_none": (),
+        "files_unfinished": ("count",),
+        "files_which": ("count",),
     }.items()
 }
 

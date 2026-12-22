@@ -16,11 +16,13 @@ from jarvis.engine.connectors.base import ActionSpec, Connector, Manifest
 from jarvis.engine.connectors.media import MediaConnector
 from jarvis.engine.connectors.rapido import RapidoConnector
 from jarvis.engine.connectors.redbus import RedbusConnector
+from jarvis.engine.connectors.system import SystemConnector
 from jarvis.engine.connectors.zepto import ZeptoConnector
 from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS
 
 #: In the order the HUD shows them.
 BUILTIN: tuple[type[Connector], ...] = (
+    SystemConnector,
     MediaConnector,
     RedbusConnector,
     ZeptoConnector,

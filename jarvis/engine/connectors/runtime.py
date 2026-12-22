@@ -13,6 +13,8 @@ import httpx
 
 from jarvis.engine.connectors.media.player import MediaPlayer
 from jarvis.engine.connectors.media.windows import WindowsMediaPlayer
+from jarvis.engine.connectors.system.machine import Machine
+from jarvis.engine.connectors.system.windows import WindowsMachine
 
 
 def _open(url: str) -> None:
@@ -30,6 +32,7 @@ class Runtime:
     transport: Callable[[], httpx.BaseTransport | None] = lambda: None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     media_player: MediaPlayer | None = WindowsMediaPlayer() if sys.platform == "win32" else None
+    machine: Machine | None = WindowsMachine() if sys.platform == "win32" else None
 
 
 current = Runtime()
