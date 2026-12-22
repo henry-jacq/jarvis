@@ -25,7 +25,8 @@ from jarvis.kernel.config import ENV_FILE
 log = logging.getLogger(__name__)
 
 SERVICE = "jarvis"
-SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+#: A client id isn't secret by itself, but it belongs with its client secret.
+SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CLIENT_ID")
 
 _warned: set[str] = set()
 

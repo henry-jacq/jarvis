@@ -261,5 +261,27 @@ entities = { row = 2 }
 check = { row = "2" }
 
 [[utterance]]
+text = "What's on my calendar today?"
+intent = "calendar.list"
+
+[[utterance]]
+text = "Find me a two hour gap between 11 and 15 January 2027"
+intent = "calendar.free"
+entities = { day = "2027-01-11", until = "2027-01-15", minutes = 120 }
+check = { day = "2027-01-11", until = "2027-01-15", minutes = "120" }
+
+[[utterance]]
+text = "Put a dentist appointment in my calendar on 14 January 2027 at 5pm for 45 minutes"
+intent = "calendar.add"
+entities = { title = "Dentist appointment", start = "2027-01-14T17:00", minutes = 45 }
+check = { title = "dentist", start = "2027-01-14T17:00" }
+
+[[utterance]]
+text = "Mark 26 January 2027 as a holiday in my calendar, all day"
+intent = "calendar.add"
+entities = { title = "Holiday", start = "2027-01-26", all_day = true }
+check = { title = "holiday", start = "2027-01-26", all_day = "true" }
+
+[[utterance]]
 text = "blorp fizzle wug"
 intent = "unknown"

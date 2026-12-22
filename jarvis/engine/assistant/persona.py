@@ -75,6 +75,11 @@ TEMPLATE_FIELDS: dict[str, frozenset[str]] = {
         "email_listed": ("count", "sender", "subject"),
         "email_shown": ("sender", "subject"),
         "email_sent": ("recipients",),
+        "calendar_listed": ("events", "when", "summary"),
+        "calendar_none": ("when",),
+        "calendar_free": ("when", "summary"),
+        "calendar_full": ("length", "when"),
+        "calendar_added": ("title", "when"),
     }.items()
 }
 
