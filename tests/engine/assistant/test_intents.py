@@ -1,4 +1,4 @@
-"""The intent suite (20 utterances) and the Intent schema."""
+"""The intent suite (utterances.toml) and the Intent schema."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from jarvis.engine.assistant.agent import AssistantAgent, build_system_prompt
-from jarvis.engine.assistant.intents import INTENTS, Intent, TaskEntities, entity_problem
+from jarvis.engine.assistant.intents import CONNECTOR_INTENTS, INTENTS, Intent, TaskEntities, entity_problem
 from jarvis.engine.assistant.persona import get_persona
 from jarvis.engine.assistant.router import Router
 from jarvis.engine.assistant.timeparse import to_schedule_expression
@@ -31,8 +31,8 @@ def _answer(text: str) -> dict:
             "reply": case.get("reply", "Right away, sir.")}
 
 
-def test_suite_has_twenty_utterances_covering_every_intent() -> None:
-    assert len(SUITE) == 20
+def test_the_suite_covers_every_intent() -> None:
+    assert len(CASES) == len(SUITE), "an utterance is listed twice"
     assert {case["intent"] for case in SUITE} == set(INTENTS)
     assert all(to_schedule_expression(c["entities"]["when"]) == c["expression"]
                for c in SUITE if c["intent"] == "routine.create")
@@ -50,6 +50,9 @@ def test_utterance_understood_and_routed_offline(case, jarvis) -> None:
     assert result.intent.entities == case.get("entities", {})
     assert "".join(deltas) == result.text == result.intent.reply
     route = Router(jarvis, get_persona()).route(result.intent)
+    if case["intent"] in CONNECTOR_INTENTS:
+        assert route.action == CONNECTOR_INTENTS[case["intent"]]  # its own tests cover what it does
+        return
     assert route.error is None, route.outcome
     if case["intent"] not in ("chat",):
         assert route.outcome

@@ -1,4 +1,4 @@
-# The Phase 3 intent suite: 20 utterances with the intent and entities expected.
+# The intent suite: utterances with the intent and entities expected.
 #
 # - Offline (default), a scripted model answers each utterance with exactly these values,
 #   which proves the plumbing: streaming, validation, routing and the facade calls.
@@ -111,6 +111,12 @@ text = "Send an email to Priya saying I'll be late"
 intent = "connector.request"
 entities = { connector = "email", request = "Tell Priya I'll be late" }
 check = { connector = "mail" }
+
+[[utterance]]
+text = "Order me a biryani on Swiggy"
+intent = "connector.request"
+entities = { connector = "Swiggy", request = "A biryani" }
+check = { connector = "swiggy" }
 
 [[utterance]]
 text = "blorp fizzle wug"

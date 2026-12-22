@@ -139,7 +139,7 @@ INTENT_GUIDE: dict[str, str] = {
     "approval.list": "List pending approvals (actions paused until the user decides). entities: {}",
     "system.status": "Report Jarvis's own status (agents, jobs, routines). entities: {}",
     "connector.request": (
-        "Anything needing an outside service (email, calendar, shopping, rides, travel, food). "
+        "Anything needing an outside service that no other intent covers, such as food delivery. "
         "entities: {connector: the service, request?: what was asked}"
     ),
     **{intent: registry.find_tool(name).action.guide for intent, name in CONNECTOR_INTENTS.items()},
