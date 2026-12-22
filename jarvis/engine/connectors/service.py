@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -114,6 +115,14 @@ def _first_problem(exc: ValidationError) -> str:
     return " ".join(str(part) for part in first.get("loc", ())).replace("_", " ") or "more detail"
 
 
+def _request_event(connector: type[Connector], request: RequestLog) -> AuditEvent:
+    return AuditEvent(
+        actor=f"connector:{connector.manifest.id}", action=_REQUEST,
+        details={"summary": f"{request.method} {request.host}{request.path} → {request.status or 'no answer'}",
+                 "host": request.host, "path": request.path, "status": request.status, "ms": request.ms,
+                 "ok": request.ok})
+
+
 class ConnectorService:
     def __init__(self, db: Session, bus: EventBus) -> None:
         self.db = db
@@ -141,7 +150,7 @@ class ConnectorService:
 
     def _status(self, connector: type[Connector]) -> Status:
         try:
-            return self._build(connector, [], None).status()
+            return self._build(connector, None, None).status()
         except Exception as exc:  # noqa: BLE001 - one broken connector must not hide the others
             logger.warning("Connector %s has no status: %s", connector.manifest.id, type(exc).__name__)
             return Status(ConnectorState.UNAVAILABLE, "Not working right now.")
@@ -163,18 +172,25 @@ class ConnectorService:
     # ── sign-in ──────────────────────────────────────────────────────────
 
     def connect(self, connector: type[Connector]) -> ConnectorSignIn:
-        """Start signing in. `ConnectorError` says why it can't; the status changes once it completes."""
-        requests: list[RequestLog] = []
-        try:
-            url = self._build(connector, requests, None).authenticate()
-        finally:
-            self._audit_requests(connector, requests)
+        """Start signing in. `ConnectorError` says why it can't; the status changes once it completes.
+
+        The sign-in finishes on another thread, after this call's session is closed, so each of
+        its requests is audited as it happens, in a session of its own.
+        """
+        bind = self.db.get_bind()
+
+        def audit(request: RequestLog) -> None:
+            with Session(bind) as db:
+                db.add(_request_event(connector, request))
+                db.commit()
+
+        url = self._build(connector, audit, None).authenticate()
         return ConnectorSignIn(connector_id=connector.manifest.id, url=url)
 
     def disconnect(self, connector: type[Connector]) -> ConnectorInfo:
         requests: list[RequestLog] = []
         try:
-            self._build(connector, requests, None).disconnect()
+            self._build(connector, requests.append, None).disconnect()
         finally:
             RECENT.forget(connector.manifest.id)
             self._audit_requests(connector, requests)
@@ -198,7 +214,7 @@ class ConnectorService:
             return self._failed(tool, get_persona().line("connector_private"), "private")
 
         requests: list[RequestLog] = []
-        connector = self._build(tool.connector, requests, conversation_id)
+        connector = self._build(tool.connector, requests.append, conversation_id)
         try:
             prepared = self._prepare(tool, connector, args)
             if tool.needs_confirmation:
@@ -284,7 +300,7 @@ class ConnectorService:
         if tool is None:
             return self._settle(execution, "FAILED", error="That connector is no longer available.")
         requests: list[RequestLog] = []
-        connector = self._build(tool.connector, requests, None)
+        connector = self._build(tool.connector, requests.append, None)
         try:
             exact = tool.action.args.model_validate(args)
             result = connector.run(tool.action, exact, Confirmation(approval.id, tool.name))
@@ -372,11 +388,11 @@ class ConnectorService:
 
     # ── shared pieces ────────────────────────────────────────────────────
 
-    def _build(self, connector: type[Connector], requests: list[RequestLog],
+    def _build(self, connector: type[Connector], on_request: Callable[[RequestLog], None] | None,
                conversation_id: str | None) -> Connector:
         manifest = connector.manifest
         return connector(ConnectorContext(
-            http=lambda: guarded_client(manifest.hosts, requests.append, runtime.current.transport()),
+            http=lambda: guarded_client(manifest.hosts, on_request, runtime.current.transport()),
             open_link=lambda url: runtime.current.open_link(check_link(url, manifest.opens)),
             now=lambda: runtime.current.now(),
             recent=RECENT.get(conversation_id, manifest.id),
@@ -432,10 +448,6 @@ class ConnectorService:
         self.db.commit()
 
     def _audit_requests(self, connector: type[Connector], requests: list[RequestLog]) -> None:
-        for item in requests:
-            self.db.add(AuditEvent(
-                actor=f"connector:{connector.manifest.id}", action=_REQUEST,
-                details={"summary": f"{item.method} {item.host}{item.path} → {item.status or 'no answer'}",
-                         "host": item.host, "path": item.path, "status": item.status, "ms": item.ms, "ok": item.ok}))
+        self.db.add_all(_request_event(connector, request) for request in requests)
         if requests:
             self.db.commit()

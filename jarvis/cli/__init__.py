@@ -350,9 +350,10 @@ def _secrets(args: argparse.Namespace) -> int:
         print(f"Removed {args.name}." if removed else f"{args.name} was not in the keyring.")
         return 0
     if args.secrets_command == "list":
+        from jarvis.engine.connectors.google_sign_in import CLIENT_ID, CLIENT_SECRET
         from jarvis.engine.llm.registry import api_key_names
 
-        names = api_key_names() + secrets.dotenv_secret_names()
+        names = [*api_key_names(), CLIENT_ID, CLIENT_SECRET, *secrets.dotenv_secret_names()]
         for status in secrets.secret_status(names):
             print(f"{status.name:<24} {status.source}")
         return 0

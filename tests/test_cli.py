@@ -66,6 +66,7 @@ def test_db_upgrade_and_secrets(monkeypatch: pytest.MonkeyPatch, capsys: pytest.
     assert main(["secrets", "list"]) == 0
     listing = capsys.readouterr().out
     assert "GEMINI_API_KEY" in listing and "keyring" in listing and "sk-test" not in listing
+    assert "GOOGLE_CLIENT_ID " in listing and "GOOGLE_CLIENT_SECRET " in listing
 
     env_file = tmp_path / "other.env"
     env_file.write_text("GROQ_API_KEY=gk\nPORT=1\n", encoding="utf-8")
