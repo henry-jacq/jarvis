@@ -183,5 +183,35 @@ entities = { pickup = "Guindy", drop = "T Nagar" }
 check = { pickup = "guindy", drop = "nagar" }
 
 [[utterance]]
+text = "Turn it down a bit, will you"
+intent = "system.volume"
+entities = { direction = "down" }
+check = { direction = "down" }
+
+[[utterance]]
+text = "Set the volume to 40"
+intent = "system.volume"
+entities = { level = 40 }
+check = { level = "40" }
+
+[[utterance]]
+text = "Fire up VS Code"
+intent = "system.open_app"
+entities = { name = "Visual Studio Code" }
+check = { name = "code" }
+
+[[utterance]]
+text = "Where did I save my passport scan?"
+intent = "system.find_file"
+entities = { name = "passport" }
+check = { name = "passport" }
+
+[[utterance]]
+text = "Open the second file on that list"
+intent = "system.open_file"
+entities = { row = 2 }
+check = { row = "2" }
+
+[[utterance]]
 text = "blorp fizzle wug"
 intent = "unknown"

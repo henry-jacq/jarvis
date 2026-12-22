@@ -34,8 +34,9 @@ from pydantic import BaseModel, ConfigDict
 from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS, ToolEffect
 from jarvis.kernel.events import ConnectorState, PreviewField, ResultItem
 
-if TYPE_CHECKING:  # that package imports this module
+if TYPE_CHECKING:  # these packages import this module
     from jarvis.engine.connectors.media.player import MediaPlayer
+    from jarvis.engine.connectors.system.machine import Machine
 
 Tier = Literal["local", "api", "deeplink"]
 _NEVER_OPEN = frozenset({"http:", "https:", "file:", "javascript:", "data:", "ms-msdt:", "search-ms:", "shell:"})
@@ -190,6 +191,8 @@ class ConnectorContext:
     status_changed: Callable[[], None] = lambda: None
     #: Whichever media player is running; None where Windows' media controls don't exist.
     media_player: MediaPlayer | None = None
+    #: This computer's volume, apps and folders; None where it isn't Windows.
+    machine: Machine | None = None
     timezone: str = "Asia/Kolkata"
 
 

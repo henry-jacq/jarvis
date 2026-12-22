@@ -36,16 +36,20 @@ from jarvis.engine.connectors import runtime as connector_runtime  # noqa: E402
 
 
 def _refuse(*_args, **_kwargs):
-    raise AssertionError("A test tried to use the network or open a link through a connector.")
+    raise AssertionError("A test tried to use the network, open a link or control the computer through a connector.")
 
 
 class _RefusingPlayer:
     send = now_playing = staticmethod(_refuse)
 
 
+class _RefusingMachine:
+    volume = set_level = set_muted = apps = open_app = folders = open_file = staticmethod(_refuse)
+
+
 # Connectors never reach the network, the browser or an app from a test; tests put fakes here.
 connector_runtime.current = connector_runtime.Runtime(
-    open_link=_refuse, transport=_refuse, media_player=_RefusingPlayer())
+    open_link=_refuse, transport=_refuse, media_player=_RefusingPlayer(), machine=_RefusingMachine())
 
 
 # ── an in-process service for client-side tests ─────────────────────────────

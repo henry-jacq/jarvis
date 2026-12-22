@@ -383,6 +383,7 @@ class ConnectorService:
             memories=lambda: {row.key: row.content for row in self.db.query(GlobalMemory).all()},
             status_changed=lambda: self.publish_status(connector),
             media_player=runtime.current.media_player,
+            machine=runtime.current.machine,
         ))
 
     def _finish(self, tool: ConnectorTool, result: ActionResult, conversation_id: str | None) -> ConnectorActionResponse:
