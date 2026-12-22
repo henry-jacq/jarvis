@@ -64,9 +64,10 @@ class SystemConnector(Connector):
             ActionSpec(
                 "volume", "Volume", "Set or change this computer's volume, mute or unmute it, or say how loud it is.",
                 VolumeArgs, intent="system.volume",
-                guide="Change this computer's volume, or say how loud it is. entities: {level?: 0 to 100, "
-                      "direction?: up|down for louder or quieter, amount?: points to go up or down, only if the user "
-                      "gives a number, mute?: true to mute, false to unmute}"),
+                guide="Change this computer's volume, or say how loud it is. entities, one of: {level: the number "
+                      "they ask for, 0 to 100, so 'set it to 25' is level 25}; {direction: up|down for louder or "
+                      "quieter, amount?: points, only if they give a number}; {mute: true to mute, false to unmute}. "
+                      "Leave entities empty only when they ask how loud it is."),
             ActionSpec(
                 "open_app", "Open an app", "Open an installed app from the Start menu.",
                 OpenAppArgs, intent="system.open_app",
