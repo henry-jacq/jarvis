@@ -53,6 +53,9 @@ class ApprovalRequestResponse(BaseModel):
     status: str
     #: Only the desktop confirmation sheet (with a ConfirmToken) can approve this one.
     on_screen_only: bool = False
+    #: Connector actions: what the sheet shows, {"title", "fields": [{"label", "value"}], "body"}.
+    preview: Optional[Dict[str, Any]] = None
+    expires_at: Optional[datetime] = None
     reviewer_feedback: Optional[str]
     created_at: datetime
     resolved_at: Optional[datetime]

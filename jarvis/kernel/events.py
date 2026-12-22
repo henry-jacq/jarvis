@@ -146,9 +146,58 @@ class ConnectorState(StrEnum):
 class ConnectorStatus(Event):
     connector_id: str
     name: str
-    tier: Literal["api", "mcp", "browser", "deeplink"]
+    tier: Literal["local", "api", "mcp", "browser", "deeplink"]
     state: ConnectorState
     detail: str = ""
+    #: True for connectors with a sign-in, so the HUD offers Connect / Disconnect.
+    needs_sign_in: bool = False
+
+
+class ResultItem(BaseModel):
+    """One row of a connector's result: an event, a mail, a file, a track."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    title: str
+    subtitle: str = ""
+    #: Longer text shown when the row is opened (e.g. a mail's body).
+    detail: str = ""
+    when: datetime | None = None
+    #: The connector's own id for the row, so "open the second one" can be resolved locally.
+    ref: str = ""
+
+
+class ConnectorResult(Event):
+    """A connector action finished: what the HUD shows (and speaks, locally).
+
+    Streamed live only: it stays out of the replay log because it may hold private data.
+    """
+
+    record: ClassVar[bool] = False
+
+    connector_id: str
+    #: The action's tool name, e.g. "calendar_list".
+    action: str
+    title: str
+    #: One persona line with the outcome.
+    text: str = ""
+    items: list[ResultItem] = Field(default_factory=list)
+    #: A hand-off link the HUD can also show as a QR code for the phone.
+    link: str = ""
+    ok: bool = True
+    #: Private results (mail, calendar, files, now playing) never go to a cloud model.
+    private: bool = False
+    #: Set when the action was approved on the confirmation sheet.
+    execution_id: str | None = None
+
+
+class PreviewField(BaseModel):
+    """One labelled line on the confirmation sheet, e.g. "To" and a full address."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    label: str
+    value: str
 
 
 class AudioLevel(Event):
@@ -198,6 +247,13 @@ class ApprovalRequested(Event):
     on_screen_only: bool = False
     #: The tool's arguments in one short line, for the confirmation sheet.
     summary: str = ""
+    #: Connector actions carry a full preview instead of the short summary: the sheet must show
+    #: every field and the whole body, because this is exactly what will be sent or saved.
+    title: str = ""
+    fields: list[PreviewField] = Field(default_factory=list)
+    body: str = ""
+    #: The request can no longer be approved after this time.
+    expires_at: datetime | None = None
 
 
 SUMMARY_LENGTH = 160
@@ -214,7 +270,7 @@ def summarize_args(args: dict[str, object] | None, limit: int = SUMMARY_LENGTH) 
 class ApprovalResolved(Event):
     approval_id: str
     execution_id: str
-    #: APPROVED or REJECTED.
+    #: APPROVED, REJECTED or EXPIRED.
     decision: str
 
 
@@ -298,6 +354,9 @@ class AssistantReply(Event):
     error: str | None = None
     #: Final event only, intent "hud.show_panel": the panel id to open (one of PANELS, or "usage").
     panel: str | None = None
+    #: Final event only: the outcome holds private data (mail, calendar, files, now playing).
+    #: It is for the screen and the local voice, and is never stored in the chat history.
+    private: bool = False
 
 
 class UsageRecorded(Event):
