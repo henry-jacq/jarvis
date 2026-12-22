@@ -79,9 +79,12 @@ Item {
                     objectName: "confirmExpiry"
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     visible: text !== ""
-                    text: !sheet.approval.expires ? ""
-                        : Hud.sheetExpired ? qsTr("Expired at %1").arg(sheet.approval.expires)
-                        : qsTr("Expires at %1").arg(sheet.approval.expires)
+                    text: {
+                        if (!sheet.approval.expires)
+                            return ""
+                        const line = Hud.sheetExpired ? qsTr("Expired at %1") : qsTr("Expires at %1")
+                        return line.arg(sheet.approval.expires)
+                    }
                     color: Hud.sheetExpired ? Theme.color.danger : Theme.color.text_dim
                     font.pixelSize: Theme.font.size - 1
                 }
@@ -90,8 +93,11 @@ Item {
             HudText {
                 objectName: "confirmTitle"
                 width: parent.width
-                text: sheet.approval.title ? sheet.approval.title
-                    : sheet.approval.label ? qsTr("Run %1?").arg(sheet.approval.label) : ""
+                text: {
+                    if (sheet.approval.title)
+                        return sheet.approval.title
+                    return sheet.approval.label ? qsTr("Run %1?").arg(sheet.approval.label) : ""
+                }
                 font.pixelSize: Theme.font.size + 6
                 wrapMode: Text.Wrap
                 elide: Text.ElideNone

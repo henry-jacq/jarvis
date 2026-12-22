@@ -1,8 +1,8 @@
 """The desktop's link to the engine service.
 
-Starts the service if needed (`ensure_service`), seeds the HUD with current jobs and
-pending approvals, then follows the service's event stream and republishes the typed
-events on the HUD's local bus. The panels never know the network exists.
+Starts the service if needed (`ensure_service`), opens its event stream, seeds the HUD with
+current jobs and pending approvals, then republishes the stream's typed events on the HUD's
+local bus. The panels never know the network exists.
 
 It also carries the HUD's decisions back: an `ApprovalDecision` from the confirmation
 sheet becomes a REST call, with a ConfirmToken for on-screen-only approvals. The token
@@ -26,9 +26,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
+
+from pydantic import JsonValue
 
 from jarvis.desktop.assistant import (
     AskAccepted,
@@ -53,9 +55,18 @@ from jarvis.desktop.connectors import (
     MemorySwitchState,
     PrivateNotice,
     RunActionRequested,
-    aware,
     switch_is_on,
 )
+from jarvis.engine.schemas.assistant import UsageSummary, UtteranceAccepted
+from jarvis.engine.schemas.connector import (
+    ConnectorActionResponse,
+    ConnectorActivity,
+    ConnectorInfo,
+    ConnectorSignIn,
+)
+from jarvis.engine.schemas.execution import ApprovalRequestResponse, ExecutionResponse
+from jarvis.engine.schemas.job import JobResponse
+from jarvis.engine.schemas.setting import AppSettingCreate, AppSettingResponse
 from jarvis.kernel.bus import EventBus
 from jarvis.kernel.events import (
     ApprovalDecision,
@@ -111,23 +122,28 @@ RETRY_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
 class DesktopApi(Protocol):
     """What the bridge needs from `jarvis.client.DesktopClient` (tests pass a fake)."""
 
-    def pending_approvals(self) -> list[Any]: ...
-    def list_jobs(self) -> list[Any]: ...
+    def pending_approvals(self) -> list[ApprovalRequestResponse]: ...
+    def list_jobs(self) -> list[JobResponse]: ...
     def mint_confirm_token(self, approval_id: str) -> str: ...
     def decide_confirmed(
         self, execution_id: str, approval_id: str, decision: str, confirm_token: str | None = None,
         feedback: str | None = None,
-    ) -> Any: ...
-    def events(self, after: str | None = None, *, reconnect: bool = True) -> Any: ...
-    def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> Any: ...
-    def usage_summary(self) -> Any: ...
-    def connectors(self) -> list[Any]: ...
-    def connect(self, connector_id: str) -> Any: ...
-    def disconnect(self, connector_id: str) -> Any: ...
-    def connector_activity(self, connector_id: str, limit: int = 20) -> list[Any]: ...
-    def run_connector(self, name: str, args: dict[str, Any], source: str = "rest") -> Any: ...
-    def get_setting(self, key: str) -> Any: ...
-    def set_setting(self, payload: Any) -> Any: ...
+    ) -> ExecutionResponse: ...
+    def events(
+        self, after: str | None = None, *, reconnect: bool = True,
+        on_open: Callable[[], Awaitable[None]] | None = None,
+    ) -> AsyncIterator[Event]: ...
+    def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> UtteranceAccepted: ...
+    def usage_summary(self) -> UsageSummary: ...
+    def connectors(self) -> list[ConnectorInfo]: ...
+    def connect(self, connector_id: str) -> ConnectorSignIn: ...
+    def disconnect(self, connector_id: str) -> ConnectorInfo: ...
+    def connector_activity(self, connector_id: str, limit: int = 20) -> list[ConnectorActivity]: ...
+    def run_connector(
+        self, name: str, args: dict[str, JsonValue], source: str = "rest",
+    ) -> ConnectorActionResponse: ...
+    def get_setting(self, key: str) -> AppSettingResponse: ...
+    def set_setting(self, payload: AppSettingCreate) -> AppSettingResponse: ...
     def close(self) -> None: ...
 
 
@@ -149,22 +165,38 @@ def _default_open_url(url: str) -> bool:
     return open_https(url)
 
 
-def _approval_event(approval: Any) -> ApprovalRequested:
+def _approval_event(approval: ApprovalRequestResponse) -> ApprovalRequested:
     """A pending approval row as the event that announced it, preview included."""
-    preview = getattr(approval, "preview", None) or {}
-    expires_at = getattr(approval, "expires_at", None)
+    preview = approval.preview or {}
     return ApprovalRequested(
         approval_id=approval.id,
         execution_id=approval.execution_id,
         request_type=approval.request_type,
         tool_name=approval.tool_name,
         node_key=approval.node_key,
-        on_screen_only=bool(getattr(approval, "on_screen_only", False)),
+        on_screen_only=approval.on_screen_only,
         summary=summarize_args(approval.tool_args),
         title=preview.get("title") or "",
         fields=preview.get("fields") or [],
         body=preview.get("body") or "",
-        expires_at=aware(expires_at) if expires_at else None,
+        expires_at=approval.expires_at,
+    )
+
+
+def _details_event(connector: ConnectorInfo) -> ConnectorDetails:
+    return ConnectorDetails(connector_id=connector.id, info={
+        "description": connector.description,
+        "hosts": connector.hosts,
+        "opens": connector.opens,
+        "actions": [{"name": action.name, "title": action.title, "effect": action.effect,
+                     "input_schema": action.input_schema} for action in connector.actions],
+    })
+
+
+def _status_event(connector: ConnectorInfo) -> ConnectorStatus:
+    return ConnectorStatus(
+        connector_id=connector.id, name=connector.name, tier=connector.tier, state=ConnectorState(connector.state),
+        detail=connector.detail, needs_sign_in=connector.needs_sign_in,
     )
 
 
@@ -257,12 +289,6 @@ class ServiceBridge:
                 await asyncio.to_thread(self._ensure)
                 if self._client is None:
                     self._client = await asyncio.to_thread(self._client_factory)
-                await self._seed()
-                self._status(ServiceState.CONNECTED)
-                if self._usage_open:
-                    self._spawn(self._load_usage())
-                self._spawn(self._load_switch())
-                attempt = 0
                 await self._follow()
                 # The stream ended without an error (the service is shutting down): reconnect.
                 attempt = 1
@@ -270,12 +296,22 @@ class ServiceBridge:
                 raise
             except Exception as exc:  # noqa: BLE001  (the HUD must keep running offline)
                 log.info("Engine service unavailable: %s", _detail(exc))
-                if attempt == 0 or self._state is ServiceState.CONNECTED:
+                if self._state is ServiceState.CONNECTED:
+                    attempt = 0  # it was up until now, so the waits start over
+                if attempt == 0:
                     self._say(f"Engine offline: {_detail(exc)}", NoticeLevel.WARNING)
                 self._status(ServiceState.OFFLINE, _detail(exc))
                 attempt += 1
             delay = self._retry[min(attempt, len(self._retry)) - 1] if self._retry else 1.0
             await asyncio.sleep(delay)
+
+    async def _on_open(self) -> None:
+        """The stream is up, so whatever happens from here arrives on it: fetch what was there before."""
+        await self._seed()
+        self._status(ServiceState.CONNECTED)
+        if self._usage_open:
+            self._spawn(self._load_usage())
+        self._spawn(self._load_switch())
 
     async def _seed(self) -> None:
         """Pending approvals, recent jobs and connectors, so the HUD is right before any event arrives."""
@@ -289,6 +325,9 @@ class ServiceBridge:
             self._bus.emit(job_update(job))
         for approval in approvals:
             self._bus.emit(_approval_event(approval))
+        await self._seed_connectors(client)
+
+    async def _seed_connectors(self, client: DesktopApi) -> None:
         try:
             connectors = await asyncio.to_thread(client.connectors)
         except Exception as exc:  # noqa: BLE001  (approvals and jobs still work without them)
@@ -300,8 +339,9 @@ class ServiceBridge:
     async def _follow(self) -> None:
         client = self._client
         assert client is not None
-        async for event in client.events(after=self._cursor, reconnect=False):
-            self._cursor = event.id
+        async for event in client.events(after=self._cursor, reconnect=False, on_open=self._on_open):
+            if event.replayable:  # the service can't resume after an event it didn't keep
+                self._cursor = event.id
             if not isinstance(event, ACCEPTED):
                 log.debug("Ignored %s from the service", type(event).__name__)
                 continue
@@ -416,21 +456,17 @@ class ServiceBridge:
 
     # --- connectors ----------------------------------------------------------------------
 
-    def _show_connector(self, connector: Any) -> None:
-        info = plain(connector)
-        self._bus.emit(ConnectorDetails(connector_id=info["id"], info=info))
-        self._bus.emit(ConnectorStatus(
-            connector_id=info["id"], name=info["name"], tier=info["tier"], state=ConnectorState(info["state"]),
-            detail=info.get("detail") or "", needs_sign_in=bool(info.get("needs_sign_in")),
-        ))
+    def _show_connector(self, connector: ConnectorInfo) -> None:
+        self._bus.emit(_details_event(connector))
+        self._bus.emit(_status_event(connector))
 
     async def _connect(self, connector_id: str) -> None:
         """Fetch the sign-in page and open it; a ConnectorStatus event follows once it completes."""
         try:
             if (client := self._online("nothing was connected")) is None:
                 return
-            page = plain(await asyncio.to_thread(client.connect, connector_id))
-            if self._open_url(str(page.get("url") or "")):
+            page = await asyncio.to_thread(client.connect, connector_id)
+            if self._open_url(page.url):
                 self._say("Finish signing in in your browser.")
             else:
                 self._say("Couldn't open the sign-in page: it isn't a secure address, or no browser opened.",
@@ -444,9 +480,9 @@ class ServiceBridge:
         try:
             if (client := self._online("nothing was disconnected")) is None:
                 return
-            info = plain(await asyncio.to_thread(client.disconnect, connector_id))
-            self._show_connector(info)
-            self._say(f"{info['name']} disconnected.", NoticeLevel.SUCCESS)
+            connector = await asyncio.to_thread(client.disconnect, connector_id)
+            self._show_connector(connector)
+            self._say(f"{connector.name} disconnected.", NoticeLevel.SUCCESS)
         except Exception as exc:  # noqa: BLE001
             self._say(f"Couldn't disconnect: {_detail(exc)}", NoticeLevel.ERROR)
         finally:
@@ -462,7 +498,8 @@ class ServiceBridge:
         except Exception as exc:  # noqa: BLE001
             self._bus.emit(ActivityLoaded(connector_id=connector_id, error=_detail(exc)))
             return
-        self._bus.emit(ActivityLoaded(connector_id=connector_id, rows=[plain(row) for row in rows]))
+        self._bus.emit(ActivityLoaded(connector_id=connector_id, rows=[
+            {"at": row.at, "kind": row.kind, "summary": row.summary, "ok": row.ok} for row in rows]))
 
     async def _run_action(self, event: RunActionRequested) -> None:
         """Start an action from the panel. Its result card and any confirmation arrive as events."""
@@ -470,17 +507,21 @@ class ServiceBridge:
         if client is None:
             return
         try:
-            done = plain(await asyncio.to_thread(client.run_connector, event.name, event.args, "desktop"))
+            done = await asyncio.to_thread(client.run_connector, event.name, event.args, "desktop")
         except Exception as exc:  # noqa: BLE001
             self._say(f"That didn't work: {_detail(exc)}", NoticeLevel.ERROR)
             return
-        if done["status"] == "waiting":
-            return  # the confirmation sheet takes it from here
-        ok = done["status"] == "done"
-        text = done.get("text") or ("" if ok else done.get("error") or "That didn't work.")
+        if done.status != "waiting":  # the confirmation sheet takes a waiting one from here
+            self._say_outcome(done)
+
+    def _say_outcome(self, done: ConnectorActionResponse) -> None:
+        ok = done.status == "done"
+        text = done.text
+        if not text and not ok:
+            text = done.error or "That didn't work."
         if not text:
             return
-        if done.get("private"):
+        if done.private:
             self._bus.emit(PrivateNotice(text=text, ok=ok))
         else:
             self._say(text, NoticeLevel.SUCCESS if ok else NoticeLevel.ERROR)
@@ -505,8 +546,6 @@ class ServiceBridge:
             self._bus.emit(MemorySwitchState(on=await self._read_switch(client)))
 
     async def _save_switch(self, on: bool) -> None:
-        from jarvis.engine.schemas.setting import AppSettingCreate
-
         client = self._online("the setting is unchanged")
         if client is None:
             self._bus.emit(MemorySwitchState(on=None))

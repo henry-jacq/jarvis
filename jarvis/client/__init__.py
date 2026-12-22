@@ -23,7 +23,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
@@ -404,6 +404,7 @@ class JarvisClient:
         after: str | None = None,
         *,
         reconnect: bool = True,
+        on_open: Callable[[], Awaitable[None]] | None = None,
         retry_delay: float = 1.0,
         max_retry_delay: float = 30.0,
     ) -> AsyncIterator[Event]:
@@ -412,6 +413,10 @@ class JarvisClient:
         Starts with the service's replay history after `after` (all of it if None). When the
         connection drops, it reconnects from the last event received, so nothing is missed
         while the service keeps it in history. A refused token raises `Unauthorized`.
+
+        `on_open` runs each time a connection is up, before its first event. The service is
+        already listening for this client by then, so current state fetched there has no gap
+        between it and the events that follow.
         """
         from websockets.asyncio.client import connect
         from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -422,6 +427,8 @@ class JarvisClient:
             try:
                 async with connect(self.events_url(cursor), additional_headers=headers) as socket:
                     delay = retry_delay
+                    if on_open is not None:
+                        await on_open()
                     async for raw in socket:
                         event = event_from_json(json.loads(raw))
                         if event.replayable:  # the service can't resume after an event it didn't keep

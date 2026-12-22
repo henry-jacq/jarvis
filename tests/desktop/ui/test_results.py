@@ -33,8 +33,9 @@ def rows(count: int = 3) -> list[ResultItem]:
             for i in range(count)]
 
 
-def result(**fields) -> ConnectorResult:  # noqa: ANN003
-    return ConnectorResult(**{"connector_id": "calendar", "action": "calendar_list", "title": "Today", **fields})
+def result(**fields: object) -> ConnectorResult:
+    return ConnectorResult.model_validate({"connector_id": "calendar", "action": "calendar_list", "title": "Today",
+                                           **fields})
 
 
 async def opened(stack, pump):  # noqa: ANN001, ANN201

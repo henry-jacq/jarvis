@@ -14,11 +14,12 @@ No Qt here, so the rules are testable on their own.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Any, ClassVar
+from typing import ClassVar, TypedDict
 
 import segno
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from jarvis.kernel.events import ApprovalRequested, ConnectorResult, Event
 
@@ -37,11 +38,39 @@ QR_MAX_SIZE = 77
 # --- local events ----------------------------------------------------------------
 
 
+class ActionFields(TypedDict):
+    """What the detail view needs of a `ConnectorActionInfo`."""
+
+    name: str
+    title: str
+    effect: str
+    input_schema: dict[str, JsonValue]
+
+
+class ConnectorFields(TypedDict, total=False):
+    """What the detail view needs of a `ConnectorInfo`."""
+
+    description: str
+    hosts: list[str]
+    opens: list[str]
+    actions: list[ActionFields]
+
+
+class ActivityRow(TypedDict):
+    """The fields of a `ConnectorActivity`."""
+
+    #: A time, or its ISO text.
+    at: datetime | str
+    kind: str
+    summary: str
+    ok: bool
+
+
 class ConnectorDetails(Event):
-    """What a connector is and may do (the fields of `ConnectorInfo`), for the detail view."""
+    """What a connector is and may do, for the detail view."""
 
     connector_id: str
-    info: dict[str, Any]
+    info: ConnectorFields
 
 
 class ConnectRequested(Event):
@@ -64,7 +93,7 @@ class RunActionRequested(Event):
     """The owner started an action from the Connectors panel."""
 
     name: str
-    args: dict[str, Any] = Field(default_factory=dict)
+    args: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class ActivityRequested(Event):
@@ -73,8 +102,7 @@ class ActivityRequested(Event):
 
 class ActivityLoaded(Event):
     connector_id: str
-    #: Rows with the fields of `ConnectorActivity`.
-    rows: list[dict[str, Any]] = Field(default_factory=list)
+    rows: list[ActivityRow] = Field(default_factory=list)
     error: str = ""
 
 
@@ -159,13 +187,78 @@ def when_label(when: datetime | None, now: datetime | None = None) -> str:
 
 
 # --- views -----------------------------------------------------------------------------
+# What the QML binds to. The names are the QML's, so they are in camel case.
 
 
-def qr_code(link: str) -> dict[str, Any]:
-    """The QR code for an HTTPS link as rows of dark runs, {"size": n, "runs": [[x, y, width], ...]}.
+class QrCode(TypedDict, total=False):
+    """The modules per side, and the dark runs as [x, y, width]. Empty when there is nothing to scan."""
 
-    Empty when the link isn't HTTPS or is too long to scan off the screen.
-    """
+    size: int
+    runs: list[list[int]]
+
+
+class FieldView(TypedDict):
+    label: str
+    value: str
+
+
+class ApprovalView(TypedDict):
+    approvalId: str
+    executionId: str
+    tool: str
+    label: str
+    summary: str
+    requestType: str
+    onScreen: bool
+    hasPreview: bool
+    title: str
+    fields: list[FieldView]
+    body: str
+    expires: str
+
+
+class ResultRow(TypedDict):
+    title: str
+    subtitle: str
+    when: str
+    detail: str
+
+
+class ResultView(TypedDict):
+    connectorId: str
+    title: str
+    text: str
+    ok: bool
+    private: bool
+    link: str
+    qr: QrCode
+    timed: bool
+    rows: list[ResultRow]
+
+
+class ActionView(TypedDict):
+    name: str
+    title: str
+    effect: str
+    runnable: bool
+
+
+class DetailsView(TypedDict):
+    description: str
+    hosts: list[str]
+    opens: list[str]
+    actions: list[ActionView]
+
+
+class ActivityView(TypedDict):
+    time: str
+    kind: str
+    summary: str
+    ok: bool
+
+
+def qr_code(link: str) -> QrCode:
+    """The QR code for an HTTPS link, or an empty one if it isn't HTTPS or is too long to scan off the screen."""
     if not link.lower().startswith("https://"):
         return {}
     try:
@@ -174,6 +267,11 @@ def qr_code(link: str) -> dict[str, Any]:
         return {}
     if len(matrix) > QR_MAX_SIZE:
         return {}
+    return {"size": len(matrix), "runs": _dark_runs(matrix)}
+
+
+def _dark_runs(matrix: Sequence[Iterable[int]]) -> list[list[int]]:
+    """Neighbouring dark modules joined into [x, y, width], so the QML draws far fewer rectangles."""
     runs = []
     for y, row in enumerate(matrix):
         start = None
@@ -183,11 +281,11 @@ def qr_code(link: str) -> dict[str, Any]:
             elif not dark and start is not None:
                 runs.append([start, y, x - start])
                 start = None
-    return {"size": len(matrix), "runs": runs}
+    return runs
 
 
-def approval_view(event: ApprovalRequested) -> dict[str, Any]:
-    """An approval in the shape the confirmation sheet binds to, fixed when it arrives."""
+def approval_view(event: ApprovalRequested) -> ApprovalView:
+    """An approval as the confirmation sheet shows it, fixed when it arrives."""
     tool = event.tool_name or (f"step {event.node_key}" if event.node_key else "an action")
     has_preview = bool(event.title or event.fields or event.body)
     return {
@@ -206,8 +304,8 @@ def approval_view(event: ApprovalRequested) -> dict[str, Any]:
     }
 
 
-def result_view(event: ConnectorResult) -> dict[str, Any]:
-    """A result in the shape the result card binds to."""
+def result_view(event: ConnectorResult) -> ResultView:
+    """A result as the result card shows it."""
     return {
         "connectorId": event.connector_id,
         "title": visible(event.title) or "Result",
@@ -216,7 +314,7 @@ def result_view(event: ConnectorResult) -> dict[str, Any]:
         "ok": event.ok,
         "private": event.private,
         "link": visible(event.link),
-        "qr": qr_code(event.link) if event.link else {},
+        "qr": qr_code(event.link),
         "timed": any(item.when for item in event.items),
         "rows": [
             {
@@ -230,36 +328,30 @@ def result_view(event: ConnectorResult) -> dict[str, Any]:
     }
 
 
-def details_view(info: dict[str, Any]) -> dict[str, Any]:
-    """The fixed part of a connector's detail view, from its `ConnectorInfo` fields."""
-    actions = []
-    for action in info.get("actions") or []:
-        schema = action.get("input_schema") or {}
-        actions.append({
-            "name": str(action.get("name", "")),
-            "title": visible(str(action.get("title") or action.get("name", ""))),
-            "effect": str(action.get("effect") or "none"),
-            # Actions that need details are for the assistant; the rest can start from the panel.
-            "runnable": not schema.get("required"),
-        })
+def details_view(info: ConnectorFields) -> DetailsView:
+    """The fixed part of a connector's detail view."""
     return {
-        "description": visible(str(info.get("description") or "")),
-        "hosts": [visible(str(h)) for h in info.get("hosts") or []],
-        "opens": [visible(str(h)) for h in info.get("opens") or []],
-        "actions": actions,
+        "description": visible(info.get("description", "")),
+        "hosts": [visible(host) for host in info.get("hosts", [])],
+        "opens": [visible(site) for site in info.get("opens", [])],
+        "actions": [_action_view(action) for action in info.get("actions", [])],
     }
 
 
-def activity_view(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = []
-    for row in rows:
-        at = row.get("at")
-        if isinstance(at, str):
-            at = datetime.fromisoformat(at)
-        out.append({
-            "time": when_label(at),
-            "kind": str(row.get("kind") or "action"),
-            "summary": visible(str(row.get("summary") or "")),
-            "ok": bool(row.get("ok", True)),
-        })
-    return out
+def _action_view(action: ActionFields) -> ActionView:
+    return {
+        "name": action["name"],
+        "title": visible(action["title"] or action["name"]),
+        "effect": action["effect"],
+        # Actions that need details are for the assistant; the rest can start from the panel.
+        "runnable": not action["input_schema"].get("required"),
+    }
+
+
+def activity_view(rows: Iterable[ActivityRow]) -> list[ActivityView]:
+    return [{"time": when_label(_time(row["at"])), "kind": row["kind"], "summary": visible(row["summary"]),
+             "ok": row["ok"]} for row in rows]
+
+
+def _time(at: datetime | str) -> datetime:
+    return datetime.fromisoformat(at) if isinstance(at, str) else at

@@ -110,6 +110,22 @@ async def test_event_stream_with_replay_cursor(service: str) -> None:
     client.close()
 
 
+async def test_events_published_while_on_open_runs_are_not_lost(service: str) -> None:
+    client = JarvisClient(service, TOKEN)
+    during = Notice(text="during")
+    opened: list[bool] = []
+
+    async def on_open() -> None:
+        opened.append(domain_events.bus.emit_threadsafe(during))
+        await asyncio.sleep(0)
+
+    stream = client.events(on_open=on_open)
+    assert await asyncio.wait_for(anext(stream), 10) == during
+    assert opened == [True]  # the service was already listening on this client's behalf
+    await stream.aclose()
+    client.close()
+
+
 async def test_event_stream_refuses_a_bad_token(service: str) -> None:
     stream = JarvisClient(service, "wrong").events()
     with pytest.raises(Unauthorized):

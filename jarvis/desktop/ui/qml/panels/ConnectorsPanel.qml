@@ -25,9 +25,12 @@ PanelPage {
     property int gridIndex: 0
 
     title: detailOpen ? detail.name || "" : qsTr("Connectors")
-    subtitle: detailOpen ? detail.detail || ""
-        : (Hud.live ? "" : qsTr("Demo data · open one to try its sample · "))
-          + qsTr("%1 of %2 connected").arg(Hud.connectedConnectors).arg(Hud.totalConnectors)
+    subtitle: {
+        if (detailOpen)
+            return detail.detail || ""
+        const demo = Hud.live ? "" : qsTr("Demo data · open one to try its sample · ")
+        return demo + qsTr("%1 of %2 connected").arg(Hud.connectedConnectors).arg(Hud.totalConnectors)
+    }
     count: detailOpen ? steps.length : Hud.connectorModel.count
 
     onDetailOpenChanged: {
@@ -194,7 +197,11 @@ PanelPage {
                             objectName: "connectorAuth"
                             visible: page.detail.needsSignIn === true
                             enabled: page.detail.busy !== true
-                            text: page.detail.busy ? qsTr("Working…") : page.connected ? qsTr("Disconnect") : qsTr("Connect")
+                            text: {
+                                if (page.detail.busy)
+                                    return qsTr("Working…")
+                                return page.connected ? qsTr("Disconnect") : qsTr("Connect")
+                            }
                             tone: page.connected ? "danger" : "success"
                             focused: page.target.kind === "auth"
                             onClicked: Hud.toggleConnection()

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
+from pydantic import JsonValue
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QDesktopServices
 
@@ -23,6 +24,9 @@ from jarvis.engine.schemas.connector import (
     ConnectorInfo,
     ConnectorSignIn,
 )
+from jarvis.engine.schemas.execution import ApprovalRequestResponse
+from jarvis.engine.schemas.job import JobResponse
+from jarvis.engine.schemas.setting import AppSettingCreate, AppSettingResponse
 from jarvis.kernel.events import (
     ApprovalDecision,
     ApprovalRequested,
@@ -32,6 +36,7 @@ from jarvis.kernel.events import (
     ConnectorResult,
     ConnectorState,
     ConnectorStatus,
+    Event,
     InputEvent,
     InputKind,
     InputSource,
@@ -45,15 +50,16 @@ from jarvis.kernel.events import (
 )
 
 S = InputSource.MOCK
+NOW = datetime(2026, 12, 22, 9, 0, tzinfo=UTC)
 
 
 class FakeClient:
     """Stands in for jarvis.client.DesktopClient."""
 
     def __init__(self) -> None:
-        self.approvals: list[Any] = []
-        self.jobs: list[Any] = []
-        self.stream: asyncio.Queue[Any] = asyncio.Queue()
+        self.approvals: list[ApprovalRequestResponse] = []
+        self.jobs: list[JobResponse] = []
+        self.stream: asyncio.Queue[Event | Exception] = asyncio.Queue()
         self.minted: list[str] = []
         self.decided: list[tuple[str, str, str | None]] = []
         self.fail_decide: Exception | None = None
@@ -61,23 +67,26 @@ class FakeClient:
         self.fail_ask: Exception | None = None
         self.usage_calls = 0
         self.closed = False
-        self.infos: list[Any] = []
+        self.infos: list[ConnectorInfo] = []
         self.fail_connectors: Exception | None = None
         self.sign_in_url = "https://accounts.google.com/o/oauth2/v2/auth?state=once"
         self.connected: list[str] = []
-        self.activity: list[Any] = []
-        self.runs: list[tuple[str, dict, str]] = []
-        self.run_answer: Any = None
+        self.activity: list[ConnectorActivity] = []
+        self.runs: list[tuple[str, dict[str, JsonValue], str]] = []
+        self.run_answer: ConnectorActionResponse | None = None
         #: The stored "send memories" value; None = never saved (404).
         self.stored: str | None = None
         self.fail_get: Exception | None = None
         self.fail_set: Exception | None = None
-        self.saved: list[Any] = []
+        self.saved: list[AppSettingCreate] = []
+        #: The replay cursor of each connection, and an approval requested just before one opens.
+        self.resumed_from: list[str | None] = []
+        self.requested_while_connecting: ApprovalRequestResponse | None = None
 
-    def pending_approvals(self) -> list[Any]:
+    def pending_approvals(self) -> list[ApprovalRequestResponse]:
         return list(self.approvals)
 
-    def list_jobs(self) -> list[Any]:
+    def list_jobs(self) -> list[JobResponse]:
         return list(self.jobs)
 
     def mint_confirm_token(self, approval_id: str) -> str:
@@ -90,7 +99,15 @@ class FakeClient:
         self.decided.append((approval_id, decision, confirm_token))
         return SimpleNamespace(status="COMPLETED")
 
-    async def events(self, after: str | None = None, *, reconnect: bool = True):  # noqa: ANN201
+    async def events(
+        self, after: str | None = None, *, reconnect: bool = True,
+        on_open: Callable[[], Awaitable[None]] | None = None,
+    ) -> AsyncIterator[Event]:
+        self.resumed_from.append(after)
+        if self.requested_while_connecting is not None:
+            self.approvals.append(self.requested_while_connecting)
+        if on_open is not None:
+            await on_open()
         while True:
             item = await self.stream.get()
             if isinstance(item, Exception):
@@ -100,63 +117,65 @@ class FakeClient:
     def close(self) -> None:
         self.closed = True
 
-    def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> Any:
+    def ask(self, text: str, conversation_id: str | None = None, source: str = "typed") -> UtteranceAccepted:
         self.asked.append((text, conversation_id, source))
         if self.fail_ask:
             raise self.fail_ask
         return UtteranceAccepted(conversation_id=conversation_id or f"conv{len(self.asked)}",
                                  reply_id=f"reply{len(self.asked)}")
 
-    def usage_summary(self) -> Any:
+    def usage_summary(self) -> UsageSummary:
         self.usage_calls += 1
         return UsageSummary(month_calls=self.usage_calls, cap_inr=None)
 
-
     # --- connectors and settings (jarvis.client, Phase 4) ---
 
-    def connectors(self) -> list[Any]:
+    def connectors(self) -> list[ConnectorInfo]:
         if self.fail_connectors:
             raise self.fail_connectors
         return list(self.infos)
 
-    def connect(self, connector_id: str) -> Any:
+    def connect(self, connector_id: str) -> ConnectorSignIn:
         self.connected.append(connector_id)
         return ConnectorSignIn(connector_id=connector_id, url=self.sign_in_url)
 
-    def disconnect(self, connector_id: str) -> Any:
+    def disconnect(self, connector_id: str) -> ConnectorInfo:
         info = next(i for i in self.infos if i.id == connector_id)
         return info.model_copy(update={"state": "disconnected"})
 
-    def connector_activity(self, connector_id: str, limit: int = 20) -> list[Any]:
+    def connector_activity(self, connector_id: str, limit: int = 20) -> list[ConnectorActivity]:
         assert limit == 20
         return list(self.activity)
 
-    def run_connector(self, name: str, args: dict[str, Any], source: str = "rest") -> Any:
+    def run_connector(
+        self, name: str, args: dict[str, JsonValue], source: str = "rest",
+    ) -> ConnectorActionResponse:
         self.runs.append((name, args, source))
-        if isinstance(self.run_answer, Exception):
-            raise self.run_answer
+        assert self.run_answer is not None
         return self.run_answer
 
-    def get_setting(self, key: str) -> Any:
+    def get_setting(self, key: str) -> AppSettingResponse:
         assert key == "assistant.send_memories"
         if self.fail_get:
             raise self.fail_get
         if self.stored is None:
             raise ApiError(404, "Setting not found")
-        return SimpleNamespace(key=key, value=self.stored)
+        return AppSettingResponse(id="s1", key=key, value=self.stored, created_at=NOW, updated_at=NOW)
 
-    def set_setting(self, payload: Any) -> Any:
+    def set_setting(self, payload: AppSettingCreate) -> AppSettingResponse:
         if self.fail_set:
             raise self.fail_set
         self.saved.append(payload)
         self.stored = payload.value
-        return SimpleNamespace(key=payload.key, value=payload.value)
+        return AppSettingResponse(id="s1", **payload.model_dump(), created_at=NOW, updated_at=NOW)
 
 
-def approval(approval_id: str = "ap1", on_screen: bool = False, tool: str = "send_note", **fields) -> SimpleNamespace:  # noqa: ANN003
-    return SimpleNamespace(**{"id": approval_id, "execution_id": "ex1", "request_type": "TOOL_EXECUTION",
-                              "tool_name": tool, "node_key": None, "on_screen_only": on_screen,
-                              "tool_args": {"text": "hi"}, "preview": None, "expires_at": None, **fields})
+def approval(approval_id: str = "ap1", on_screen: bool = False, tool: str = "send_note",
+             **fields: object) -> ApprovalRequestResponse:
+    return ApprovalRequestResponse.model_validate({
+        "id": approval_id, "execution_id": "ex1", "request_type": "TOOL_EXECUTION", "tool_name": tool,
+        "node_key": None, "on_screen_only": on_screen, "tool_args": {"text": "hi"}, "status": "PENDING",
+        "reviewer_feedback": None, "created_at": NOW, "resolved_at": None, **fields})
 
 
 async def settle(pump, check, seconds: float = 2.0) -> None:  # noqa: ANN001
@@ -185,8 +204,9 @@ def live(make_stack):  # noqa: ANN001, ANN201
 
 
 async def test_seeds_and_follows_the_stream(live, pump) -> None:  # noqa: ANN001
-    live.client.jobs = [SimpleNamespace(id="j1", metadata_info={"task": "Index the repo"}, job_type="IMMEDIATE",
-                                        status="RUNNING", error=None)]
+    live.client.jobs = [JobResponse(id="j1", metadata_info={"task": "Index the repo"}, job_type="IMMEDIATE",
+                                    status="RUNNING", priority=0, attempts=1, max_attempts=3, scheduled_at=NOW,
+                                    created_at=NOW, updated_at=NOW)]
     live.client.approvals = [approval("ap1")]
     bridge = live.start()
     await settle(pump, lambda: live.hud.property("serviceState") == "connected")
@@ -291,6 +311,42 @@ async def test_an_approval_from_the_stream_opens_the_sheet(live, pump) -> None: 
     await bridge.stop()
 
 
+async def test_reconnecting_resumes_after_the_last_event_the_service_kept(live, pump) -> None:  # noqa: ANN001
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("serviceState") == "connected")
+    kept = Notice(text="Index ready.")
+    await live.client.stream.put(kept)
+    await live.client.stream.put(ConnectorResult(connector_id="calendar", action="calendar_list", title="Today",
+                                                 items=[ResultItem(title="Dentist")], private=True))
+    await live.client.stream.put(ConnectionError("stream lost"))
+    await settle(pump, lambda: len(live.client.resumed_from) == 2)
+    assert live.client.resumed_from == [None, kept.id]  # the private result isn't in the service's history
+    await bridge.stop()
+
+
+async def test_an_approval_requested_while_the_stream_opens_is_shown(live, pump) -> None:  # noqa: ANN001
+    live.client.requested_while_connecting = approval("ap5", tool="list_directory")
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("sheetVisible") is True)
+    assert live.hud.property("pendingApprovals") == 1
+    await bridge.stop()
+
+
+async def test_the_same_approval_twice_is_shown_once(live, pump) -> None:  # noqa: ANN001
+    live.client.approvals = [approval("ap6", tool="list_directory")]
+    bridge = live.start()
+    await settle(pump, lambda: live.hud.property("sheetVisible") is True)
+    again = ApprovalRequested(approval_id="ap6", execution_id="ex1", request_type="TOOL_EXECUTION",
+                              tool_name="something_else")
+    await live.client.stream.put(again)
+    await live.client.stream.put(Notice(text="After the repeat."))
+    await settle(pump, lambda: any(r["text"] == "After the repeat." for r in live.hud.notices.rows()))
+    assert live.hud.property("pendingApprovals") == 1
+    assert live.hud.property("approval")["label"] == "list_directory"  # what the sheet shows never changes
+    assert sum("Approval needed" in r["text"] for r in live.hud.notices.rows()) == 1
+    await bridge.stop()
+
+
 # --- the command box and the Usage panel -------------------------------------------------------
 
 
@@ -371,12 +427,13 @@ async def test_usage_loads_on_open_and_refreshes_debounced(live, pump) -> None: 
 # --- connectors ---------------------------------------------------------------------------------
 
 
-def connector(cid: str = "calendar", state: str = "disconnected", **fields) -> ConnectorInfo:  # noqa: ANN003
-    return ConnectorInfo(**{"id": cid, "name": cid.title(), "description": "Your events.", "tier": "api",
-                            "state": state, "detail": "Google", "needs_sign_in": True,
-                            "hosts": ["www.googleapis.com"], "opens": ["accounts.google.com"], "actions": [
-                                ConnectorActionInfo(name=f"{cid}_list", title="List", description="", effect="none",
-                                                    private=True, input_schema={})], **fields})
+def connector(cid: str = "calendar", state: str = "disconnected", **fields: object) -> ConnectorInfo:
+    listing = ConnectorActionInfo(name=f"{cid}_list", title="List", description="", effect="none", private=True,
+                                  input_schema={})
+    return ConnectorInfo.model_validate({
+        "id": cid, "name": cid.title(), "description": "Your events.", "tier": "api", "state": state,
+        "detail": "Google", "needs_sign_in": True, "hosts": ["www.googleapis.com"], "opens": ["accounts.google.com"],
+        "actions": [listing], **fields})
 
 
 @pytest.fixture
@@ -489,8 +546,9 @@ async def test_actions_run_from_the_panel(live, pump) -> None:  # noqa: ANN001
     live.hud.noticeShown.connect(lambda text, _level: toasts.append(text))
     live.hud.openConnector("calendar")
 
-    def answer(status: str, **fields) -> ConnectorActionResponse:  # noqa: ANN003
-        return ConnectorActionResponse(status=status, connector_id="calendar", action="calendar_list", **fields)
+    def answer(status: str, **fields: object) -> ConnectorActionResponse:
+        return ConnectorActionResponse.model_validate({
+            "status": status, "connector_id": "calendar", "action": "calendar_list", **fields})
 
     live.client.run_answer = answer("done", text="Dentist at 3, sir.", private=True)
     live.hud.runAction("calendar_list")

@@ -112,14 +112,14 @@ async def test_header_shows_the_service_state(make_stack, pump) -> None:  # noqa
 LONG_BODY = "\n".join(f"Line {i} of the message." for i in range(120))
 
 
-def preview(approval_id: str = "ap1", **fields) -> ApprovalRequested:  # noqa: ANN003
-    base: dict = {
-        "execution_id": "ex1", "request_type": "CONNECTOR_ACTION", "tool_name": "email_send", "on_screen_only": True,
-        "summary": "to: priya…", "title": "Send this email?", "body": "Running late.",
+def preview(approval_id: str = "ap1", **fields: object) -> ApprovalRequested:
+    return ApprovalRequested.model_validate({
+        "approval_id": approval_id, "execution_id": "ex1", "request_type": "CONNECTOR_ACTION",
+        "tool_name": "email_send", "on_screen_only": True, "summary": "to: priya…", "title": "Send this email?",
+        "body": "Running late.",
         "fields": [PreviewField(label="To", value="Priya <priya@example.com>"),
                    PreviewField(label="Subject", value="Today")],
-    }
-    return ApprovalRequested(approval_id=approval_id, **{**base, **fields})
+        **fields})
 
 
 def texts(stack, name: str) -> list[str]:  # noqa: ANN001

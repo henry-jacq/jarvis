@@ -13,7 +13,13 @@ Item {
     property bool lingering: false
     readonly property bool shown: open || (Hud.showReplies && (lingering || Hud.replyActive))
     // The height in use at the bottom, so the result card can sit above it.
-    readonly property real occupied: !shown ? 0 : replyLog.visible ? height - replyLog.y : open ? height - field.y : 0
+    readonly property real occupied: {
+        if (!shown)
+            return 0
+        if (replyLog.visible)
+            return height - replyLog.y
+        return open ? height - field.y : 0
+    }
 
     visible: opacity > 0
     opacity: shown ? 1 : 0

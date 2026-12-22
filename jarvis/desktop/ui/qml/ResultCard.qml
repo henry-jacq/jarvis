@@ -41,8 +41,13 @@ Item {
         height: Math.min(parent.height - Theme.size.spacing * 0.5, wanted)
 
         readonly property real chrome: head.height + foot.height + root.pad * 2 + 20
-        readonly property real wanted: chrome + (Hud.resultOpen ? detail.implicitHeight
-            : Math.max(root.rows.length > 0 ? list.implicitHeight : 0, root.hasLink ? handOff.implicitHeight : 0))
+        readonly property real wanted: {
+            if (Hud.resultOpen)
+                return chrome + detail.implicitHeight
+            const listHeight = root.rows.length > 0 ? list.implicitHeight : 0
+            const linkHeight = root.hasLink ? handOff.implicitHeight : 0
+            return chrome + Math.max(listHeight, linkHeight)
+        }
 
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
 
@@ -237,8 +242,11 @@ Item {
                 height: parent.height
                 readonly property bool stacked: root.rows.length > 0
                 readonly property bool scannable: !!root.result.qr && root.result.qr.size > 0
-                implicitHeight: !scannable ? linkColumn.implicitHeight
-                              : stacked ? 190 + linkColumn.implicitHeight : 240
+                implicitHeight: {
+                    if (!scannable)
+                        return linkColumn.implicitHeight
+                    return stacked ? 190 + linkColumn.implicitHeight : 240
+                }
 
                 QrCode {
                     id: code
@@ -276,9 +284,14 @@ Item {
         HudText {
             id: foot
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: root.pad }
-            text: Hud.resultOpen ? qsTr("↑/↓ scroll · Esc back")
-                : root.rows.length > 0 ? qsTr("↑/↓ choose · Enter opens · Esc closes") + (root.result.timed ? qsTr(" · times in IST") : "")
-                : qsTr("Esc closes")
+            text: {
+                if (Hud.resultOpen)
+                    return qsTr("↑/↓ scroll · Esc back")
+                if (root.rows.length === 0)
+                    return qsTr("Esc closes")
+                const zone = root.result.timed ? qsTr(" · times in IST") : ""
+                return qsTr("↑/↓ choose · Enter opens · Esc closes") + zone
+            }
             horizontalAlignment: Text.AlignRight
             color: Theme.color.text_dim
             font.pixelSize: Theme.font.size - 3
