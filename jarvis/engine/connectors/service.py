@@ -382,6 +382,7 @@ class ConnectorService:
             recent=RECENT.get(conversation_id, manifest.id),
             memories=lambda: {row.key: row.content for row in self.db.query(GlobalMemory).all()},
             status_changed=lambda: self.publish_status(connector),
+            media_player=runtime.current.media_player,
         ))
 
     def _finish(self, tool: ConnectorTool, result: ActionResult, conversation_id: str | None) -> ConnectorActionResponse:

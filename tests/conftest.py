@@ -39,8 +39,13 @@ def _refuse(*_args, **_kwargs):
     raise AssertionError("A test tried to use the network or open a link through a connector.")
 
 
+class _RefusingPlayer:
+    send = now_playing = staticmethod(_refuse)
+
+
 # Connectors never reach the network, the browser or an app from a test; tests put fakes here.
-connector_runtime.current = connector_runtime.Runtime(open_link=_refuse, transport=_refuse)
+connector_runtime.current = connector_runtime.Runtime(
+    open_link=_refuse, transport=_refuse, media_player=_RefusingPlayer())
 
 
 # ── an in-process service for client-side tests ─────────────────────────────

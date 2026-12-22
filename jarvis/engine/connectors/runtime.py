@@ -11,6 +11,9 @@ from datetime import UTC, datetime
 
 import httpx
 
+from jarvis.engine.connectors.media.player import MediaPlayer
+from jarvis.engine.connectors.media.windows import WindowsMediaPlayer
+
 
 def _open(url: str) -> None:
     """Open a link that `jarvis.kernel.net.check_link` has already passed."""
@@ -26,6 +29,7 @@ class Runtime:
     #: The transport behind the host guard; None means the real network.
     transport: Callable[[], httpx.BaseTransport | None] = lambda: None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    media_player: MediaPlayer | None = WindowsMediaPlayer() if sys.platform == "win32" else None
 
 
 current = Runtime()

@@ -26,13 +26,16 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 
 from jarvis.engine.policy.effects import ON_SCREEN_EFFECTS, ToolEffect
 from jarvis.kernel.events import ConnectorState, PreviewField, ResultItem
+
+if TYPE_CHECKING:  # that package imports this module
+    from jarvis.engine.connectors.media.player import MediaPlayer
 
 Tier = Literal["local", "api", "deeplink"]
 _NEVER_OPEN = frozenset({"http:", "https:", "file:", "javascript:", "data:", "ms-msdt:", "search-ms:", "shell:"})
@@ -185,6 +188,8 @@ class ConnectorContext:
     memories: Callable[[], dict[str, str]] = dict
     #: Tells the HUD to show this connector's new status. Safe to call from another thread.
     status_changed: Callable[[], None] = lambda: None
+    #: Whichever media player is running; None where Windows' media controls don't exist.
+    media_player: MediaPlayer | None = None
     timezone: str = "Asia/Kolkata"
 
 
