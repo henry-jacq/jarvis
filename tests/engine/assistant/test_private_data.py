@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from jarvis.engine.assistant import service
-from jarvis.engine.connectors import registry
+from jarvis.engine.connectors import registry, runtime
 from jarvis.engine.connectors.base import ActionResult, Say
+from jarvis.engine.connectors.media.player import Track
 from jarvis.engine.connectors.mock import MockConnector
 from jarvis.engine.models.conversations import Message
 from jarvis.engine.schemas.memory import MemoryCandidateCreate
@@ -88,3 +90,15 @@ def test_the_switch_covers_agents_on_cloud_models(jarvis, bus) -> None:
     assert MARKER in builder.build_context("t", agent, version).composed_prompt  # the offline mock provider
     version.model_provider = "primary"
     assert MARKER not in builder.build_context("t", agent, version).composed_prompt
+
+
+def test_what_is_playing_is_said_but_never_stored_or_sent(jarvis, bus, monkeypatch) -> None:
+    player = SimpleNamespace(now_playing=lambda: Track(MARKER, "", "Spotify", playing=True))
+    monkeypatch.setattr(runtime, "current", replace(runtime.current, media_player=player))
+    scripted.SCRIPTS["primary"] = [{"intent": "media.now_playing", "reply": ""}, {"intent": "chat", "reply": "Yes."}]
+    conversation, final = say(jarvis, bus, "What song is this?")
+    assert final.private and MARKER in final.outcome
+
+    say(jarvis, bus, "And now?", conversation)
+    assert len(scripted.PROMPTS) == 2 and MARKER not in "".join(scripted.PROMPTS)
+    assert MARKER not in str([(m.content, m.metadata_info) for m in jarvis.db.query(Message).all()])

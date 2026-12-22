@@ -119,5 +119,33 @@ entities = { connector = "Swiggy", request = "A biryani" }
 check = { connector = "swiggy" }
 
 [[utterance]]
+text = "Pause the music"
+intent = "media.control"
+entities = { command = "pause" }
+check = { command = "pause" }
+
+[[utterance]]
+text = "Skip this song"
+intent = "media.control"
+entities = { command = "next" }
+check = { command = "next" }
+
+[[utterance]]
+text = "What song is this?"
+intent = "media.now_playing"
+
+[[utterance]]
+text = "Put on my focus playlist"
+intent = "media.open_playlist"
+entities = { playlist = "focus" }
+check = { playlist = "focus" }
+
+[[utterance]]
+text = "Remember that my focus playlist is https://open.spotify.com/playlist/37i9dQ"
+intent = "memory.remember"
+entities = { key = "focus_playlist", content = "https://open.spotify.com/playlist/37i9dQ" }
+check = { key = "playlist", content = "https://open.spotify.com/playlist/37i9dQ" }
+
+[[utterance]]
 text = "blorp fizzle wug"
 intent = "unknown"
