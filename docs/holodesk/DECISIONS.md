@@ -12,6 +12,7 @@ Last updated 2026-12-19. These override the original BRIEF.md where they differ.
 - 2026-12-21: the owner approved the Phase 3 plan (`docs/holodesk/PHASE3.md`, voice and the LLM core). Persona: Jarvis addresses the owner as **"sir"**; replies are **shown and spoken** by default. The Gemini spend cap and mic status are still to be answered: the cap ships as an off-by-default setting.
 - 2026-12-21: monthly Gemini spend cap set to **Rs 1,000** (the default; the owner isn't sure which Gemini plan they have). Mic status unknown: the owner will check it; voice steps wait until it's confirmed.
 - 2026-12-21: the Phase 3 intent exit criterion passed on real Gemini (20/20, the owner's key is on the free tier). The **fallback exit criterion is pending** until the owner installs Ollama. The owner asked to move on to the next steps meanwhile.
+- 2026-12-22: the owner approved the Phase 4 plan (`docs/holodesk/PHASE4.md`, connectors) and its dependencies (`pycaw`, `winrt-*`, `segno`). **Spotify's Web API is dropped**: its developer policy (effective 2027-01-07) bans AI assistants and voice or gesture control. Windows media controls replace it, which overrides "Spotify first" below. **Google** is the account for both calendar and email. Email and calendar contents never go to a cloud model by default.
 
 ## Owner decisions (2026-12-17)
 - Primary OS: **Windows 11**. macOS second, Linux best effort.
@@ -46,7 +47,7 @@ Last updated 2026-12-19. These override the original BRIEF.md where they differ.
 - Secrets: keyring. Memory: SQLite + sqlite-vec.
 - Packaging: Nuitka + Inno Setup (Windows), DMG (macOS). Updates: tufup.
 - Tooling: Python 3.12, uv with hashed lockfile.
-- Connector order: Mock → Spotify → System → Calendar/Email → Rapido/redBus/Zepto hand-offs (deep link or phone QR). No browser automation unless owner opts in per connector.
+- Connector order (superseded 2026-12-22 by PHASE4.md): Mock → Spotify → System → Calendar/Email → Rapido/redBus/Zepto hand-offs (deep link or phone QR). No browser automation unless owner opts in per connector.
 
 ## Research findings worth remembering
 - Spotify dev mode (2026) needs a Premium account and caps apps at 5 users; Player endpoints remain.
@@ -54,10 +55,10 @@ Last updated 2026-12-19. These override the original BRIEF.md where they differ.
 
 ## Open questions (none block Phase 1)
 - Dedicated GPU? (decides whether Ollama fallback is usable.) The dev machine checked on 2026-12-18 has an NVIDIA RTX 3050 Laptop GPU plus Intel UHD integrated graphics; confirm it is the machine Holodesk will run on.
-- Spotify Premium?
-- Calendar/email: Google, Microsoft or both?
-- Monthly Gemini spend cap (e.g. Rs 1,000)?
-- Persona: "Sir" or the owner's name; spoken, shown, or both by default?
+- ~~Spotify Premium?~~ No longer needed (2026-12-22: no Spotify API).
+- ~~Calendar/email: Google, Microsoft or both?~~ Google (2026-12-22).
+- ~~Monthly Gemini spend cap?~~ Rs 1,000 (2026-12-21).
+- ~~Persona?~~ "sir", shown and spoken (2026-12-21).
 - When Tamil?
 - Just for the owner or for distribution (signing costs, Spotify quota)?
 - ~~Private GitHub repo when coding starts?~~ Answered 2026-12-18: inside the existing Jarvis repo (one codebase since 2026-12-19).
