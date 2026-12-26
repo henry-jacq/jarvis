@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -104,8 +105,11 @@ def _visible_entries(folder: str) -> Iterator[os.DirEntry[str]]:
 
 
 def _is_hidden(entry: os.DirEntry[str]) -> bool:
+    """A dot name anywhere, or Windows' hidden attribute, which no other system has."""
     if entry.name.startswith("."):
         return True
+    if sys.platform != "win32":
+        return False
     return bool(entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN)
 
 
